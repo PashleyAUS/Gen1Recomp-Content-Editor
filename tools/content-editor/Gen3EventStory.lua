@@ -1,5 +1,12 @@
 -- A bounded, read-only expansion of control flow. Each text row retains its source.
 local M={}
+-- The project's own scripts. A project that has not changed a script yet has
+-- no table for them (writing straight into it stopped the editor).
+local function projectScripts(S)
+  local p=S.project
+  p.gen3=p.gen3 or {};p.gen3.map_scripts=p.gen3.map_scripts or {}
+  return p.gen3.map_scripts
+end
 local A=require("Gen3EventActions")
 local Inputs=require("Gen3ActionInputs")
 local quiet={lock=true,lockall=true,release=true,releaseall=true,waitmessage=true,
@@ -181,6 +188,7 @@ function M.openAddMenu(S,id,catalog,App)
       local trainer=1
       for _,rec in pairs(S.data.trainers or {}) do if type(rec)=="table" and type(rec.index)=="number" then trainer=rec.index;break end end
       local base="EditorBattle_"..tostring(S.project.id):gsub("[^%w_]","_").."_";local n=1
+      S.project.text=S.project.text or {}
       while S.project.text[base..n.."_Intro"] do n=n+1 end
       local intro,defeat=base..n.."_Intro",base..n.."_Defeat"
       S.project.text[intro]=require("Gen3Dialog").encode("Let's battle!")
@@ -194,7 +202,7 @@ function M.openAddMenu(S,id,catalog,App)
     else sequence=require("Gen3EventActions").create(S,action) end
     local at=require("Gen3ClockEvents").insertIndex(result)
     for n=#sequence,1,-1 do table.insert(result,at,sequence[n]) end
-    S.project.gen3.map_scripts[id]=result;S._g3ScriptSource=nil;App.markDirty()
+    projectScripts(S)[id]=result;S._g3ScriptSource=nil;App.markDirty()
   end})
 end
 --- The check's picker and Remove button (story view and event window).
@@ -235,7 +243,7 @@ function M.draw(S,id,catalog,x,y,w,h,App)
         local source=((S.project.gen3 or {}).map_scripts or {})[row.script] or catalog[row.script]
         local copy=require("src.mods.Merge").deepCopy(source);local step=copy[row.index]
         if step.flag~=nil or step[1]==nil then step.flag=flag else step[1]=flag end
-        S.project.gen3.map_scripts[row.script]=copy;S._g3ScriptSource=nil;App.markDirty()
+        projectScripts(S)[row.script]=copy;S._g3ScriptSource=nil;App.markDirty()
       end
       yy=yy+42*s
     elseif row.kind=="item" then
@@ -246,7 +254,7 @@ function M.draw(S,id,catalog,x,y,w,h,App)
         local index=require("ItemPicker").indexForId(S,itemId);if not index then return end
         local source=((S.project.gen3 or {}).map_scripts or {})[row.script] or catalog[row.script]
         local copy=require("src.mods.Merge").deepCopy(source);local step=copy[row.index];step[2]=index;if step.value~=nil then step.value=index end
-        S.project.gen3.map_scripts[row.script]=copy;S._g3ScriptSource=nil;App.markDirty()
+        projectScripts(S)[row.script]=copy;S._g3ScriptSource=nil;App.markDirty()
       end});yy=yy+40*s
       K.caption(xx,yy,"QUANTITY");yy=yy+25*s
       local value=K.textfield(pane.."/item/"..n,xx,yy,math.min(width,180*s),29*s,tostring(row.quantity),"")
@@ -254,7 +262,7 @@ function M.draw(S,id,catalog,x,y,w,h,App)
       if quantity and quantity==math.floor(quantity) and quantity>=1 and quantity<=999 and quantity~=row.quantity then
         local source=((S.project.gen3 or {}).map_scripts or {})[row.script] or catalog[row.script]
         local copy=require("src.mods.Merge").deepCopy(source);local step=copy[row.index+1];step[2]=quantity;if step.value~=nil then step.value=quantity end
-        S.project.gen3.map_scripts[row.script]=copy;S._g3ScriptSource=nil;App.markDirty()
+        projectScripts(S)[row.script]=copy;S._g3ScriptSource=nil;App.markDirty()
       end
       yy=yy+42*s
     elseif row.kind=="clock_read" then
@@ -275,13 +283,13 @@ function M.draw(S,id,catalog,x,y,w,h,App)
       end
       yy=yy+37*s
       if selected and selected.root==id and selected.script==row.script and selected.index==row.index then
-        local source=S.project.gen3.map_scripts[row.script] or catalog[row.script]
+        local source=projectScripts(S)[row.script] or catalog[row.script]
         if S._g3ScriptSource~=source or S._g3ScriptId~=row.script then
           S._g3ScriptSource=source;S._g3ScriptId=row.script;S._g3ScriptDraft=require("src.mods.Merge").deepCopy(source)
         end
         local _,bottom=require("Gen3EventCommands").drawText(S,pane.."/"..n,S._g3ScriptDraft[row.index],xx,yy,width,function()
-          S.project.gen3.map_scripts[row.script]=require("src.mods.Merge").deepCopy(S._g3ScriptDraft)
-          S._g3ScriptSource=S.project.gen3.map_scripts[row.script];App.markDirty()
+          projectScripts(S)[row.script]=require("src.mods.Merge").deepCopy(S._g3ScriptDraft)
+          S._g3ScriptSource=projectScripts(S)[row.script];App.markDirty()
         end)
         yy=bottom or yy
       end

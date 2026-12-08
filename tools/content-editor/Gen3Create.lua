@@ -1,7 +1,8 @@
 local M={}
 function M.create(S,kind,source)
   local A=require("Gen3ContentAdapter");A.prepare(S)
-  local base=S.project[kind][source] or S.data[kind][source];assert(base,"Choose a starting point")
+  local base=S.project[kind][source] or S.data[kind][source]
+  if not base then S.status="That starting point isn't in this game. Choose another.";return nil end
   local stem=kind=="moves" and "NEW_MOVE" or "NEW_ITEM";local id=stem;local n=1
   while S.project[kind][id] or S.data[kind][id] do n=n+1;id=stem.."_"..n end
   local fresh=A.newRecord(S,kind,id);local rec=require("src.mods.Merge").deepCopy(base)
@@ -36,9 +37,25 @@ function M.open(S,kind,App)
     ids=require("RegList").mergeIds(S.project.moves,S.data.moves)
     for _,id in ipairs(ids) do local rec=S.project.moves[id] or S.data.moves[id];labels[id]=(rec.name or id).." - "..(rec.type or "NORMAL") end
   else
-    ids={"POTION","FIRE_STONE","LEFTOVERS","NUGGET","CARD_KEY"}
-    labels={POTION="Healing medicine - restores 20 HP",FIRE_STONE="Evolution stone - evolves a Pokemon using an EVO_ITEM rule",LEFTOVERS="Held item - start from Leftovers",NUGGET="Collectible - an item to sell",CARD_KEY="Key item - important, not usable"}
+    local function has(id) return (S.project.items[id] or S.data.items[id])~=nil end
+    -- A key item to start from: the Card Key is FireRed / LeafGreen's only, so
+    -- on Ruby / Sapphire / Emerald one of theirs (else any important item).
+    local key
+    for _,id in ipairs({"CARD_KEY","BASEMENT_KEY","STORAGE_KEY","ROOM_1_KEY","DEVON_GOODS","LETTER"}) do
+      if has(id) then key=id;break end
+    end
+    if not key then
+      local best
+      for id,rec in pairs(S.data.items or {}) do
+        if type(rec)=="table" and (tonumber(rec.importance) or 0)>=1 and (tonumber(rec.registrability) or 0)==0
+            and (not best or (tonumber(rec.index) or 1e9)<(tonumber(S.data.items[best].index) or 1e9)) then best=id end
+      end
+      key=best
+    end
+    labels={POTION="Healing medicine - restores 20 HP",FIRE_STONE="Evolution stone - evolves a Pokemon using an EVO_ITEM rule",LEFTOVERS="Held item - start from Leftovers",NUGGET="Collectible - an item to sell"}
+    for _,id in ipairs({"POTION","FIRE_STONE","LEFTOVERS","NUGGET"}) do if has(id) then ids[#ids+1]=id end end
+    if key then ids[#ids+1]=key;labels[key]="Key item - important, not usable" end
   end
-  require("ChoicePicker").open(S,{ids=ids,labels=labels,title=kind=="moves" and "NEW MOVE - CHOOSE A MOVE TO START FROM" or "NEW ITEM - CHOOSE A STARTING POINT",onPick=function(id) M.create(S,kind,id);App.markDirty() end})
+  require("ChoicePicker").open(S,{ids=ids,labels=labels,title=kind=="moves" and "NEW MOVE - CHOOSE A MOVE TO START FROM" or "NEW ITEM - CHOOSE A STARTING POINT",onPick=function(id) if M.create(S,kind,id) then App.markDirty() end end})
 end
 return M

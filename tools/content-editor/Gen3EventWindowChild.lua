@@ -26,6 +26,7 @@ function M.attach(S,path,payload)
       local value=table.concat(draft.lines,"\n")
       if present and value~=draft.source then
         require("Gen3EventActions").setText(S,draft.step,value)
+        S.project.gen3=S.project.gen3 or {};S.project.gen3.map_scripts=S.project.gen3.map_scripts or {}
         S.project.gen3.map_scripts[S._g3ScriptId]=require("src.mods.Merge").deepCopy(S._g3ScriptDraft)
       end
     end

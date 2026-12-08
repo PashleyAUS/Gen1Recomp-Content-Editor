@@ -216,7 +216,8 @@ local function restore(S, snapshot)
   local before = S.project
   S.project = ensureProject(snapshot)
   S.tileDedup=nil
-  S.builderStamp=nil;S.builderClip=nil
+  -- (what was copied on the map editor stays: undo and redo are not a reason to lose it)
+  S.builderStamp=nil
   S._histBaseline = deepCopy(S.project)
   S._histDirtyFrame = false
   S._histLastPush = nil

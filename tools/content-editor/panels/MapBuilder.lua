@@ -849,11 +849,26 @@ local function nudgeSelection(S, source, dx, dy, App)
     S.status = "Cannot nudge selection outside the map"
     return
   end
-  if not copySelection(S, source) then return end
+  -- (moving uses the copy and paste code: what the user copied is kept)
+  local kept = S.builderClip
+  if not copySelection(S, source) then S.builderClip = kept; return end
   App.beginEditBatch()
   clearSelections(S, source, App, true)
   pasteSelection(S, source, App, x0 + dx, y0 + dy, true)
   App.endEditBatch()
+  S.builderClip = kept
+  S.status = string.format("Moved the selection %d, %d", dx, dy)
+  return true
+end
+
+-- Paste where the user points: straight away when the mouse is over the map,
+-- otherwise the next click on the map places it (Esc cancels).
+local function armPaste(S)
+  if not S.builderClip then S.status = "Copy a selection first"; return false end
+  S.builderPasteArmed = true
+  S.status = string.format("Click the map where the %dx%d copy should go (Esc cancels)",
+    S.builderClip.width, S.builderClip.height)
+  return true
 end
 
 local function sourceAtCell(S, source, x, y)
@@ -952,6 +967,14 @@ local function drawSelections(S, source)
         love.graphics.rectangle("fill",point[1]*CELL-size/2,point[2]*CELL-size/2,size,size)
       end
     end
+  end
+  if S.builderPasteArmed and S.builderClip and S._builderViewHit and S._mapHoverCx then
+    local clip = S.builderClip
+    love.graphics.setColor(0.3, 1, 0.5, 0.2)
+    love.graphics.rectangle("fill", S._mapHoverCx * CELL, S._mapHoverCy * CELL, clip.width * CELL, clip.height * CELL)
+    love.graphics.setColor(0.4, 1, 0.6, 0.95)
+    love.graphics.rectangle("line", S._mapHoverCx * CELL + 0.5, S._mapHoverCy * CELL + 0.5,
+      clip.width * CELL - 1, clip.height * CELL - 1)
   end
   if S.builderRangeDraft and not adjusting then
     local x0, y0, x1, y1 = normalizedRect(S.builderRangeDraft)
@@ -1423,6 +1446,15 @@ local function drawCanvas(S, source, x, y, w, h, App)
   elseif not over then
     S._mapHoverCx, S._mapHoverCy = nil, nil
   end
+  if S.builderPasteArmed then
+    if not S.builderClip or (S.builderTool or "pencil") ~= "select" then
+      S.builderPasteArmed = nil
+    elseif over and inMap and Kit.mouseClicked and not Kit.blockClicks then
+      S.builderPasteArmed = nil
+      pasteSelection(S, source, App, cx, cy)
+      Kit.mouseClicked = false   -- (this click placed the copy: not a new selection)
+    end
+  end
 
   local middle = love.mouse and love.mouse.isDown and love.mouse.isDown(3)
   local rmb = love.mouse and love.mouse.isDown and love.mouse.isDown(2)
@@ -1437,7 +1469,9 @@ local function drawCanvas(S, source, x, y, w, h, App)
   local eventTool = EVENT_TOOL_BY_ID[tool]
   local panning = tool == "pan" or middle or space
   if tool=="select" and over and not Kit.blockClicks and not S._builderDrag then
-    Kit.offerTooltip(vx,vy,vw,vh,"Drag inside a selection to move its outline; drag an edge or corner to resize. Shift-drag adds a range. Tiles stay in place.")
+    Kit.offerTooltip(vx,vy,vw,vh,S.builderPasteArmed and "Click where the top-left corner of the copy should go. Esc cancels."
+      or (S.builderSelectDrag or "tiles")=="tiles" and "Drag inside a selection to move its tiles (arrow keys move them too); drag an edge or corner to resize. Shift-drag adds a range."
+      or "Drag inside a selection to move its outline; drag an edge or corner to resize. Shift-drag adds a range. Tiles stay in place.")
   end
   local stencilReady = type(source.stencilImage) == "string"
     and source.stencilImage ~= ""
@@ -1645,7 +1679,9 @@ local function drawCanvas(S, source, x, y, w, h, App)
             x1=clamp(cx,0,source.cellWidth-1),y1=clamp(cy,0,source.cellHeight-1)}
         end
         local x0,y0,x1,y1=MapSelection.bounds(S.builderRangeDraft)
-        S.status=string.format("Selection: %d x %d cells at %d, %d (outline only)",x1-x0+1,y1-y0+1,x0,y0)
+        local movingTiles=drag.selectionIndex and drag.handle=="move" and (S.builderSelectDrag or "tiles")=="tiles"
+        S.status=string.format("Selection: %d x %d cells at %d, %d (%s)",x1-x0+1,y1-y0+1,x0,y0,
+          movingTiles and "let go to move the tiles here" or "outline only")
       end
     elseif inMap and (tool == "rectangle" or tool == "elevation_rectangle" or tool == "eraser" or tool == "visual_object") then
       if not S._builderDrag then
@@ -1687,8 +1723,14 @@ local function drawCanvas(S, source, x, y, w, h, App)
     if S._builderDrag.range and S.builderRangeDraft then
       local rect = S.builderRangeDraft
       if S._builderDrag.tool == "select" then
-        if S._builderDrag.selectionIndex then
-          S.builderSelections[S._builderDrag.selectionIndex]=rect
+        local held=S._builderDrag
+        if held.selectionIndex and held.handle=="move" and (S.builderSelectDrag or "tiles")=="tiles" then
+          -- the tiles go with it (one undo step)
+          local fromX,fromY=MapSelection.bounds(held.original)
+          local toX,toY=MapSelection.bounds(rect)
+          if toX~=fromX or toY~=fromY then nudgeSelection(S,source,toX-fromX,toY-fromY,App) end
+        elseif held.selectionIndex then
+          S.builderSelections[held.selectionIndex]=rect
         else
           if not S._builderDrag.add then S.builderSelections = {} end
           S.builderSelections = S.builderSelections or {}
@@ -2960,18 +3002,26 @@ local function drawToolbar(S, source, x, y, w, App)
     end
     bx, by = slot(50 * s)
     if Kit.button(bx, by, 50 * s, 24 * s,
-        "Paste", { kind = "good", enabled = S.builderClip ~= nil,
-          tooltip = "Paste at the selection origin, or the hovered cell" }) then
-      local x0, y0 = selectionBounds(S)
-      pasteSelection(S, source, App,
-        x0 or S.builderHoverX or 0, y0 or S.builderHoverY or 0)
+        "Paste", { kind = S.builderPasteArmed and "primary" or "good", enabled = S.builderClip ~= nil,
+          tooltip = "Then click the map where the copy should go. Ctrl+V with the mouse over the map pastes right there" }) then
+      if S.builderPasteArmed then S.builderPasteArmed = nil else armPaste(S) end
+    end
+    do
+      local tiles = (S.builderSelectDrag or "tiles") == "tiles"
+      local label = tiles and "Drag moves: tiles" or "Drag moves: outline"
+      local bw = Kit.textWidth("micro", label) + 18 * s
+      bx, by = slot(bw)
+      if Kit.button(bx, by, bw, 24 * s, label, { kind = "ghost", font = "micro",
+          tooltip = "What dragging inside a selection does: move the tiles with it, or only move the outline" }) then
+        S.builderSelectDrag = tiles and "outline" or "tiles"
+      end
     end
     for _, move in ipairs({ { "<", -1, 0 }, { ">", 1, 0 },
         { "^", 0, -1 }, { "v", 0, 1 } }) do
       bx, by = slot(24 * s)
       if Kit.button(bx, by, 24 * s, 24 * s, move[1],
           { kind = "ghost", enabled = count > 0,
-            tooltip = "Nudge selected cells" }) then
+            tooltip = "Move the selected tiles one cell (the arrow keys do this too; Shift moves 4)" }) then
         nudgeSelection(S, source, move[2], move[3], App)
       end
     end
@@ -3795,6 +3845,15 @@ end
 
 -- Public panel API
 
+--- Are the arrow keys moving selected tiles right now? (Select tool, something
+-- selected, on the map itself and not typing in a field.)
+function MapBuilder.wantsArrows(S)
+  if not S or not S.project or Kit.focus or S.tileDedup then return false end
+  if S.mapEditMode == "events" or (S.builderTool or "pencil") ~= "select" then return false end
+  if #(S.builderSelections or {}) == 0 then return false end
+  return mapSource(S) ~= nil
+end
+
 function MapBuilder.keypressed(S, key, App)
   if not S or not S.project then return false end
   resetUnsupportedTool(S)
@@ -3831,11 +3890,31 @@ function MapBuilder.keypressed(S, key, App)
         or "Event copy/paste failed")
     elseif key == "c" then
       copySelection(S, source)
+    elseif not S.builderClip then
+      S.status = "Copy a selection first"
+    elseif S._builderViewHit and S._mapHoverCx then
+      -- where the mouse is, like any paste
+      S.builderPasteArmed = nil
+      S.builderTool = "select"
+      pasteSelection(S, source, App, S._mapHoverCx, S._mapHoverCy)
     else
-      local x0, y0 = selectionBounds(S)
-      pasteSelection(S, source, App,
-        x0 or S.builderHoverX or 0, y0 or S.builderHoverY or 0)
+      S.builderTool = "select"
+      armPaste(S)
     end
+    return true
+  end
+  if key == "escape" and S.builderPasteArmed then
+    S.builderPasteArmed = nil
+    S.status = "Paste cancelled"
+    return true
+  end
+  -- arrow keys move the selected tiles
+  local arrows = { left = { -1, 0 }, right = { 1, 0 }, up = { 0, -1 }, down = { 0, 1 } }
+  if arrows[key] and not ctrl and S.mapEditMode ~= "events" and (S.builderTool or "pencil") == "select"
+      and #(S.builderSelections or {}) > 0 then
+    local step = (love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift")) and 4 or 1
+    nudgeSelection(S, source, arrows[key][1] * step, arrows[key][2] * step, App)
+    S._builderArrowHold = { key = key, t = 0, delay = true, App = App }
     return true
   end
   if key == "delete" or key == "backspace" then
@@ -3854,6 +3933,23 @@ function MapBuilder.keypressed(S, key, App)
 end
 
 function MapBuilder.update(S, dt)
+  -- an arrow key held down keeps moving the selected tiles
+  local hold = S and S._builderArrowHold
+  if hold then
+    local source = MapBuilder.wantsArrows(S) and love.keyboard.isDown(hold.key) and mapSource(S)
+    if not source then
+      S._builderArrowHold = nil
+    else
+      hold.t = hold.t + (tonumber(dt) or 0)
+      local wait = hold.delay and 0.35 or 0.07
+      if hold.t >= wait then
+        hold.t, hold.delay = 0, false
+        local d = ({ left = { -1, 0 }, right = { 1, 0 }, up = { 0, -1 }, down = { 0, 1 } })[hold.key]
+        local step = (love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift")) and 4 or 1
+        nudgeSelection(S, source, d[1] * step, d[2] * step, hold.App)
+      end
+    end
+  end
   local drag=S and S._builderDrag
   local view=S and S._builderSelectViewport
   if drag and drag.tool=="select" and view and love.mouse.isDown(1) and not Kit.blockClicks then

@@ -1742,7 +1742,10 @@ function App.update(dt)
     pcall(function() MapsWorkspace.update(S, dt or 0) end)
   end
   -- Arrow-key list nav (hold-to-repeat) for every panel that bindNav'd.
-  pcall(function() RegList.update(S, dt or 0) end)
+  -- (arrow keys that are moving a map selection don't also walk the lists)
+  if not (S and (S.tab == "maps" or S.tab == "maps3d") and require("MapBuilder").wantsArrows(S)) then
+    pcall(function() RegList.update(S, dt or 0) end)
+  end
   if S._romImporter then
     local imp = S._romImporter
     local updated, updateErr = pcall(function() imp:update(dt or 0) end)
@@ -2216,6 +2219,13 @@ function App.keypressed(key)
       or SpeciesPicker.isOpen(S) or ItemPicker.isOpen(S)
       or ChoicePicker.isOpen(S)
       or BattleAnims.isPickerOpen(S) or S.mapTilesetPicker or S._pathPrompt then
+    return
+  end
+  -- MAPS > Select: with tiles selected the arrow keys move them (before the
+  -- lists and scrollbars, which would take the arrows for themselves).
+  if (S.tab == "maps" or S.tab == "maps3d") and (key == "left" or key == "right" or key == "up" or key == "down")
+      and require("MapBuilder").wantsArrows(S) and MapsWorkspace.keypressed then
+    MapsWorkspace.keypressed(S, key, App)
     return
   end
   -- Hovered scrollbar first; otherwise list selection / panel keys.
