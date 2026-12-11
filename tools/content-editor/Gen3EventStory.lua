@@ -48,7 +48,7 @@ function M.rows(S,id,catalog)
     S.data._g3StoryMovements=bytes and require("Gen3Decode").decode(bytes,{allowArray=true,allowComments=true,maxBytes=16777216,maxNodes=1000000}) or {}
   end
   local function add(label,depth,script,index,text,inputs)
-    out[#out+1]={label=label,depth=depth,script=script,index=index,text=text,inputs=inputs}
+    out[#out+1]={label=label,depth=depth,script=script,index=index,last=index,text=text,inputs=inputs}
   end
   local function walk(key,depth,state)
     if #out>=240 or depth>8 then state.vars={};state.pending=nil;add("More behavior is available in Advanced commands",depth);return end
@@ -64,7 +64,7 @@ function M.rows(S,id,catalog)
       if pickup and pickup.first==1 then
         local name,itemId=M.itemName(S,pickup.item)
         out[#out+1]={label=(pickup.pickup and "Pick up " or "Give the player ")..(pickup.quantity>1 and pickup.quantity.." × " or "")..name,
-          depth=depth,script=key,index=i,kind="item",item=pickup.item,itemId=itemId,quantity=pickup.quantity,pickup=pickup.pickup}
+          depth=depth,script=key,index=i,last=i+2,kind="item",item=pickup.item,itemId=itemId,quantity=pickup.quantity,pickup=pickup.pickup}
         i=i+3
       elseif (op=="compare_var_to_value" or op=="checkflag") and nextRow and (nextRow.op=="goto_if" or nextRow.op=="call_if") then
         local cond=nextRow.cond or nextRow[1]
@@ -77,7 +77,7 @@ function M.rows(S,id,catalog)
         local clock=op=="compare_var_to_value" and nextRow.op=="goto_if"
           and require("Gen3ClockEvents").describe(row.var or row[1],cond,row.value or row[2])
         add("If "..(clock or condition),depth,key,i)
-        out[#out].conditionIndex=i+1
+        out[#out].conditionIndex=i+1;out[#out].last=i+1;out[#out].branch=nextRow.target or nextRow[2]
         if clock then
           out[#out].kind="clock_check"
           out[#out].clockCheck=require("Gen3ClockEvents").checkId(tonumber(row.var or row[1]),tonumber(cond),tonumber(row.value or row[2]))
@@ -85,11 +85,13 @@ function M.rows(S,id,catalog)
         walk(nextRow.target or nextRow[2],depth+1,Inputs.clone(state))
         if nextRow.op=="call_if" then state.vars={};state.pending=nil end
         add(nextRow.op=="goto_if" and "Otherwise, continue below" or "Then continue below",depth)
+        out[#out].afterScript=key;out[#out].afterIndex=i+1
         i=i+2
       elseif op=="loadword" and (row.dest or row[1])==0 and nextRow and (nextRow.op=="callstd" or nextRow.op=="gotostd")
         and (nextRow.std or nextRow[1] or -1)>=2 and (nextRow.std or nextRow[1] or 99)<=6 and A.text(S,row) then
         -- text() also returns its pointer. Keep that second result out of inputs.
         add((nextRow.std or nextRow[1])==5 and "Ask the player: Yes / No" or "Show dialogue",depth,key,i,(A.text(S,row)))
+        out[#out].last=i+1
         i=i+2;if nextRow.op=="gotostd" then break end
       elseif require("Gen3ClockEvents").isRead(row) then
         out[#out+1]={label="Read the clock (day, date and time)",depth=depth,script=key,index=i,kind="clock_read"};i=i+1
@@ -98,7 +100,8 @@ function M.rows(S,id,catalog)
       elseif op=="setwildbattle" then
         local species=tonumber(row.species or row[1]);local speciesId=speciesIdFor(S,species)
         out[#out+1]={label="Start a wild battle: "..tostring(speciesId or "Pokémon "..species).." Lv. "..tostring(row.level or row[2] or 1),
-          depth=depth,script=key,index=i,kind="wild_battle",species=species,speciesId=speciesId,level=tonumber(row.level or row[2]) or 1,inputs=inputs}
+          depth=depth,script=key,index=i,last=(nextRow and nextRow.op=="dowildbattle") and i+1 or i,
+          kind="wild_battle",species=species,speciesId=speciesId,level=tonumber(row.level or row[2]) or 1,inputs=inputs}
         if nextRow and nextRow.op=="dowildbattle" then state.pending=nil end
         i=i+((nextRow and nextRow.op=="dowildbattle") and 2 or 1)
       elseif op=="goto" or op=="call" then
@@ -157,7 +160,48 @@ function M.rows(S,id,catalog)
   end
   walk(id,0,Inputs.new());return out
 end
-function M.openAddMenu(S,id,catalog,App)
+local function stepsOf(S,key,catalog)
+  return key and (((S.project.gen3 or {}).map_scripts or {})[key] or catalog[key])
+end
+-- Commands that finish the action before them, and ones nothing runs after.
+local trailing={waitmessage=true,waitbuttonpress=true,closemessage=true,waitmovement=true,waitfanfare=true}
+local final={["end"]=true,["return"]=true,["goto"]=true,gotostd=true}
+--- The commands one line of the list stands for: script key, first, last.
+function M.span(S,row,catalog)
+  if type(row)~="table" or not (row.script and row.index) then return end
+  local steps=stepsOf(S,row.script,catalog)
+  if type(steps)~="table" or not steps[row.index] then return end
+  local last=math.min(row.last or row.index,#steps)
+  if steps[last].op=="loadword" and steps[last+1] and (steps[last+1].op=="callstd" or steps[last+1].op=="gotostd") then last=last+1 end
+  if not final[steps[last].op] then
+    while steps[last+1] and trailing[steps[last+1].op] do last=last+1 end
+  end
+  return row.script,row.index,last
+end
+--- Where a new action goes for the selected line: script key, position, and
+-- "inside" (first thing an If does) or "above" (the line ends the event).
+function M.place(S,row,catalog)
+  if type(row)~="table" then return end
+  if row.afterScript and type(stepsOf(S,row.afterScript,catalog))=="table" then return row.afterScript,row.afterIndex+1 end
+  if row.branch and type(stepsOf(S,row.branch,catalog))=="table" then return row.branch,1,"inside" end
+  local script,first,last=M.span(S,row,catalog)
+  if not script then return end
+  if final[stepsOf(S,script,catalog)[last].op] then return script,first,"above" end
+  return script,last+1
+end
+--- Take the selected line's action out of the event. Returns true if it did.
+function M.remove(S,row,catalog)
+  if type(row)~="table" or row.branch or row.kind=="clock_check" then return false end
+  local script,first,last=M.span(S,row,catalog)
+  if not script then return false end
+  local result=require("src.mods.Merge").deepCopy(stepsOf(S,script,catalog))
+  for _=first,last do table.remove(result,first) end
+  if #result==0 then result[1]={op="end"} end
+  projectScripts(S)[script]=result;S._g3ScriptSource=nil
+  return true
+end
+--- `where` (optional): {row=the selected line, index=its place in the list}.
+function M.openAddMenu(S,id,catalog,App,where)
   local choices={"text","face","move","wait","give_item","trainer_battle","wild_battle","switch_on","switch_off","clock_read","clock_check","end"}
   local names={text="Show dialogue",face="Face the player",move="Move a character",wait="Wait",
     give_item="Give the player an item",trainer_battle="Battle a trainer",wild_battle="Battle a wild Pokémon",
@@ -176,8 +220,7 @@ function M.openAddMenu(S,id,catalog,App)
       end})
       return
     end
-    local source=((S.project.gen3 or {}).map_scripts or {})[id] or catalog[id]
-    local result=require("src.mods.Merge").deepCopy(source or {{op="end"}});local sequence
+    local sequence
     if action=="give_item" then
       local index=require("ItemPicker").indexForId(S,"POTION") or 13
       sequence={{op="setorcopyvar",[1]=0x8000,[2]=index},{op="setorcopyvar",[1]=0x8001,[2]=1},{op="callstd",std=0}}
@@ -200,9 +243,34 @@ function M.openAddMenu(S,id,catalog,App)
       if not flag then S.status="No unused event switch is available";return end
       sequence={{op=action=="switch_on" and "setflag" or "clearflag",flag=flag}}
     else sequence=require("Gen3EventActions").create(S,action) end
-    local at=require("Gen3ClockEvents").insertIndex(result)
+    -- Below the line the user picked, in that line's own part of the event;
+    -- with no line picked, at the end of the event.
+    local script,at,how
+    if where and where.row then script,at,how=M.place(S,where.row,catalog) end
+    local result
+    if script then
+      result=require("src.mods.Merge").deepCopy(stepsOf(S,script,catalog))
+      at=math.max(1,math.min(at,#result+1))
+    else
+      script,how=id,"end"
+      result=require("src.mods.Merge").deepCopy(stepsOf(S,id,catalog) or {{op="end"}})
+      at=require("Gen3ClockEvents").insertIndex(result)
+    end
     for n=#sequence,1,-1 do table.insert(result,at,sequence[n]) end
-    projectScripts(S)[id]=result;S._g3ScriptSource=nil;App.markDirty()
+    projectScripts(S)[script]=result;S._g3ScriptSource=nil;App.markDirty()
+    -- Show the new line: pick it in the event window's list and scroll to it.
+    local found
+    for n,row in ipairs(M.rows(S,id,catalog)) do
+      if row.script==script and row.index==at
+        and (not found or math.abs(n-(where and where.index or n))<math.abs(found-(where and where.index or found))) then found=n end
+    end
+    if found then S._g3RpgRow=found;S._g3RpgRowFor=id;S.rpgEventScroll=math.max(0,found-3);S._g3MessageDraft=nil end
+    local name=names[action] or "Action"
+    if how=="end" then
+      S.status="Added at the end of the event: "..name..". To put one somewhere else, click a line first; it goes below that line."
+    elseif how=="inside" then S.status="Added as the first thing that If does: "..name.."."
+    elseif how=="above" then S.status="Added above the selected line (nothing after that line runs): "..name.."."
+    else S.status="Added below the selected line: "..name.."." end
   end})
 end
 --- The check's picker and Remove button (story view and event window).

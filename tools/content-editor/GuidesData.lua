@@ -79,7 +79,7 @@ return {
         { "What happens > Add action... > Read the clock (day, date and time). It goes at the top, so his line can say {STR_VAR_1} (the day, e.g. Tuesday), {STR_VAR_2} (the date, e.g. 29 September) and {STR_VAR_3} (the time, e.g. 10:42 PM)." },
         { "Add action... > Check the time or day... > It's night. Pick the Show dialogue line under If it's night, change the text (Yawn... I'm getting\\nsleepy. Good night!) and press Apply text." },
         { "Do the same with It's day, then It's before 6 AM (for early morning). Checks run from the top: the first one that matches is said and the event ends there." },
-        { "Add action... > Show dialogue for the morning line. It comes after the checks, so it's said when none of them match." },
+        { "Click the last line in the list, then Add action... > Show dialogue for the morning line (a new action goes below the line you clicked). It comes after the checks, so it's said when none of them match." },
         { "Pick an If line to change its check or Remove this check. Other checks: a day of the week (It's Tuesday) or an hour (It's 6 PM or later)." },
         { "Save, then Playtest. To hear each line, set Test hour in GFX > Day & night, and clear it before you share the mod.", go = { tab = "gfx", set = { g3GfxMode = "daynight" } } },
       },

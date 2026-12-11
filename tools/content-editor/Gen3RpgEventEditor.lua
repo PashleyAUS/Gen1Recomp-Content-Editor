@@ -249,9 +249,14 @@ function M.draw(S,x,y,w,h,App)
       or "Event Touch requires a character that can move into the player.")
   end
   K.card(rx,y,rw,h-32*s,5);K.caption(rx+10*s,y+8*s,"What happens:")
+  -- The picked line belongs to one event: another event starts at its top.
+  if S._g3RpgRowFor~=eventScriptKey then S._g3RpgRowFor=eventScriptKey;S._g3RpgRow=nil;S.rpgEventScroll=0 end
   if eventScriptKey and K.button(rx+rw-332*s,y+5*s,150*s,27*s,"Add action...",{kind="good"}) then
-    require("Gen3EventStory").openAddMenu(S,eventScriptKey,catalog,App)
+    -- Below the line the user clicked; with none clicked, at the end.
+    local picked=S._g3RpgRow and require("Gen3EventStory").rows(S,eventScriptKey,catalog)[S._g3RpgRow]
+    require("Gen3EventStory").openAddMenu(S,eventScriptKey,catalog,App,picked and {row=picked,index=S._g3RpgRow} or nil)
   end
+  K.offerTooltip(rx+rw-332*s,y+5*s,150*s,27*s,"Adds below the line you clicked. With no line clicked, it goes at the end of the event.")
   if K.button(rx+rw-170*s,y+5*s,158*s,27*s,"All actions / details",{enabled=eventScriptKey~=nil}) then S["g3StoryAdvanced/"..eventScriptKey]=true;S._g3RpgAdvanced=true end
   if S._g3RpgAdvanced then
     if K.button(rx+10*s,y+40*s,120*s,27*s,"Back to list",{}) then S._g3RpgAdvanced=nil end
@@ -273,7 +278,14 @@ function M.draw(S,x,y,w,h,App)
   K.popClip();S[sk]=K.scrollbar(rx+8*s,listY,rw-16*s,listH,S[sk],#story,page)
   local dy=listY+listH+8*s;local row=story[selected]
   if row then
-    K.caption(rx+12*s,dy,"Selected action");dy=dy+25*s
+    K.caption(rx+12*s,dy,"Selected action")
+    if row.script and row.index and not row.branch and row.kind~="clock_check"
+      and K.button(rx+rw-142*s,dy-4*s,130*s,25*s,"Remove action",{}) then
+      if require("Gen3EventStory").remove(S,row,catalog) then
+        App.markDirty();S._g3MessageDraft=nil;S._g3RpgText=nil;S.status="Removed: "..tostring(row.label);return
+      end
+    end
+    dy=dy+25*s
     K.text("small",K.ellipsize("small",row.label,rw-28*s),rx+12*s,dy,PAL.heading);dy=dy+27*s
     if type(row.inputs)=="table" then
       local P=require("FormPane");local pk="rpgActionInputs/"..row.script.."/"..row.index
