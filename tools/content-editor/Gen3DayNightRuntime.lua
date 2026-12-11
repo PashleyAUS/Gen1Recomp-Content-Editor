@@ -624,8 +624,28 @@ return function(data, encode)
       if not (ts._editorRebuild and ts.image and ts.image.newImageData) then return nil end
       local stamp=ts._editorDrawn or 0
       if ts._dnStamp~=stamp or ts._dnImage~=ts.image then
-        local okU,under=pcall(function() return ts.image:newImageData() end)
-        local okO,over=pcall(function() return ts.overImage and ts.overImage:newImageData() or nil end)
+        -- On a screen set to 125% or 150% the copy is kept at that size, so what is read back is bigger
+        -- than the tiles it holds and block 5 is not at 5 x 16. It is brought back to one pixel per pixel,
+        -- or every look-up by block lands on the wrong tile (snow on the sand came out in strips).
+        local function read(image)
+          local data=image:newImageData()
+          if not (data and image.getDimensions and data.getDimensions and love.image and love.image.newImageData) then return data end
+          local w,h=image:getDimensions()
+          local dw,dh=data:getDimensions()
+          w,h=math.floor((tonumber(w) or 0)+0.5),math.floor((tonumber(h) or 0)+0.5)
+          if w<1 or h<1 or (dw==w and dh==h) then return data end
+          local sx,sy=dw/w,dh/h
+          local out=love.image.newImageData(w,h)
+          for y=0,h-1 do
+            local fy=math.min(dh-1,math.floor((y+0.5)*sy))
+            for x=0,w-1 do
+              out:setPixel(x,y,data:getPixel(math.min(dw-1,math.floor((x+0.5)*sx)),fy))
+            end
+          end
+          return out
+        end
+        local okU,under=pcall(function() return read(ts.image) end)
+        local okO,over=pcall(function() return ts.overImage and read(ts.overImage) or nil end)
         ts._dnUnder,ts._dnOver=okU and under or nil,okO and over or nil
         ts._dnStamp,ts._dnImage,ts._dnColours=stamp,ts.image,nil
       end
