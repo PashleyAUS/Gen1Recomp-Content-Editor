@@ -183,7 +183,8 @@ function M.draw(S,x,y,w,h,App)
   y=y+42*s
   K.button(x,y,44*s,25*s,"1",{kind="accent"});y=y+32*s
   local left=340*s;local gap=14*s;local rx=x+left+gap;local rw=w-left-gap
-  local conditionH=165*s;local cy=box(x,y,left,conditionH,"Conditions")
+  -- Characters get one more setting here: Notices the player (Gen3Spot).
+  local conditionH=(target.kind=="objects" and 204 or 165)*s;local cy=box(x,y,left,conditionH,"Conditions")
   if target.kind=="objects" then
     local enabled=(event.flag or 0)~=0
     local checked=K.checkbox(x+12*s,cy,left-24*s,25*s,enabled,"Hide when saved switch is ON")
@@ -197,6 +198,28 @@ function M.draw(S,x,y,w,h,App)
     K.caption(x+30*s,cy,flagName and ("Switch: "..flagName) or "Switch")
     local fv=K.textfield("rpgEventFlag",x+105*s,cy-5*s,left-120*s,27*s,tostring(event.flag or 0),"0")
     local fn=tonumber(fv);if enabled and fn and fn>=32 and fn<=4095 and fn==math.floor(fn) and fn~=event.flag then mutateEvent(S,target,App,"flag",fn);event.flag=fn end
+    local Spot=require("Gen3Spot");local spotMode=Spot.mode(event)
+    cy=cy+34*s;K.caption(x+12*s,cy,"Notices the player")
+    K.offerTooltip(x+12*s,cy,left-24*s,20*s,"Makes this character walk up to the player and start its actions, like a trainer who spots you.")
+    cy=cy+22*s
+    choice(S,x+12*s,cy,left-24*s,spotMode,{"off","line","tiles"},
+      {off="No",line="Yes, straight ahead of it",tiles="Yes, on tiles I choose"},"NOTICES THE PLAYER",function(id)
+        Spot.setMode(S,target.mapId,target.index,id,App)
+        S._g3RpgSpot=id=="tiles" or nil
+        if id=="line" then S.status="It looks the way it faces (Idle movement). With a Battle a trainer action it stops noticing once beaten."
+        elseif id=="tiles" then S.status="Click the tiles that set it off." end
+      end)
+    cy=cy+36*s
+    if spotMode=="line" then
+      K.caption(x+30*s,cy,"Tiles ahead")
+      local range=Spot.range(event)
+      local rv=K.textfield("rpgSpotRange",x+150*s,cy-5*s,70*s,27*s,tostring(range),"3")
+      local rn=tonumber(rv)
+      if rn and rn>=1 and rn<=Spot.MAX_RANGE and rn==math.floor(rn) and rn~=range then Spot.setRange(S,target.mapId,target.index,rn,App) end
+    elseif spotMode=="tiles" then
+      local label=(S._g3RpgSpot and "Back to actions" or "Choose tiles...").."  ("..#Spot.tiles(event).." chosen)"
+      if K.button(x+30*s,cy-5*s,left-42*s,27*s,label,{}) then S._g3RpgSpot=not S._g3RpgSpot or nil end
+    end
   elseif target.kind=="coordEvents" then
     local varName=require("Gen3Labels").constant(S,"vars","VAR_",event.var or 0)
     K.caption(x+12*s,cy,varName and ("Value: "..varName) or "Saved value");local vv=K.textfield("rpgEventVar",x+100*s,cy-5*s,left-115*s,27*s,tostring(event.var or 0),"")
@@ -249,6 +272,9 @@ function M.draw(S,x,y,w,h,App)
     K.text("small",K.ellipsize("small",(on and "* " or "  ")..triggerLabels[label],optW-20*s),tx+12*s,yy,on and PAL.heading or available and PAL.text or PAL.faint)
     K.offerTooltip(tx+8*s,yy-3*s,optW-16*s,24*s,available and triggerHelp[label]
       or "Event Touch requires a character that can move into the player.")
+  end
+  if S._g3RpgSpot and target.kind=="objects" and require("Gen3Spot").mode(event)=="tiles" then
+    require("Gen3Spot").drawPicker(S,target,rx,y,rw,h-32*s,App);return
   end
   K.card(rx,y,rw,h-32*s,5);K.caption(rx+10*s,y+8*s,"What happens:")
   -- The picked line belongs to one event: another event starts at its top.

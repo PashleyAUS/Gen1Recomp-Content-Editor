@@ -103,6 +103,7 @@ function M.remove(S,kind,index,App)
     end
   else
     table.remove(rows,index)
+    if kind=="objects" then require("Gen3Spot").drop(S,mapId,ev,index) end
     if kind=="objects" or kind=="signs" then
       local owner=kind.."/"..tostring(ev.localId or index)
       local coords=map.coordEvents

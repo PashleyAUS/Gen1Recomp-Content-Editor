@@ -160,6 +160,9 @@ function M.drawTile(S,source,tile,x,y,size,alpha)
 end
 function M.compile(S)
   local p=S.project
+  -- Characters that walk up to the player on chosen tiles: their walks follow
+  -- the map as it is now.
+  pcall(function() require("Gen3Spot").refreshAll(S) end)
   for _,source in pairs(p.layeredMaps or {}) do require("Gen3Bridges").validate(source) end
   p.gen3=p.gen3 or {};p.gen3.maps=p.gen3.maps or {}
   p.gen3Exact=p.gen3Exact or {};p.gen3Exact.maps=p.gen3Exact.maps or {}
@@ -179,9 +182,9 @@ function M.compile(S)
     -- Trigger conversion needs a little editor-only bookkeeping in the
     -- workspace. Keep the compiled map clean while preserving the real
     -- FireRed object/coordinate-event representation.
-    for _,row in ipairs(value.coordEvents or {}) do row._editorTriggerOwner=nil end
+    for _,row in ipairs(value.coordEvents or {}) do row._editorTriggerOwner=nil;row._editorSpotOwner=nil end
     for _,row in ipairs(value.objects or {}) do
-      row.touchScriptKey=nil
+      row.touchScriptKey=nil;row._editorSpot=nil
       if row.trigger=="player_touch" then row.trigger=nil end
     end
     value.bgEvents=copy(map.signs or map.bgEvents or {})
