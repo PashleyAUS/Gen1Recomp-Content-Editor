@@ -1274,7 +1274,7 @@ local function playtestImportPlan()
     local kanto = version == "firered" or version == "leafgreen"
     local links = {
       fr = project.gen3FrLink == true,
-      em = project.gen3EmLink == true,
+      em = project.gen3EmLink == true or project.gen3EmHoenn == true,
       hoenn = kanto and (on("Gen3Weather", "wanted") or on("Gen3Season", "wanted")),
     }
     local roots = {}

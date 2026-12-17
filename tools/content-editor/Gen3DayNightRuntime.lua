@@ -976,13 +976,21 @@ return function(data, encode)
           if not under then return false end -- not loaded yet: asked again later
           local slot=T.slotFor(ts,mid)
           local bx,by=(slot%ts.cols)*16,math.floor(slot/ts.cols)*16
-          local n=0
+          local snowy,sandy,cover={}, {}, {}
           for y=0,15 do for x=0,15 do
             local r,g,b,a=0,0,0,0
             if over then r,g,b,a=over:getPixel(bx+x,by+y) end
             if a<0.5 then r,g,b=under:getPixel(bx+x,by+y) end
-            if seCore.snowsOver(math.floor(r*31+0.5),math.floor(g*31+0.5),math.floor(b*31+0.5)) then n=n+1 end
+            local r5,g5,b5=math.floor(r*31+0.5),math.floor(g*31+0.5),math.floor(b*31+0.5)
+            local i=y*16+x
+            snowy[i]=seCore.snowsOver(r5,g5,b5)
+            sandy[i]=seCore.isSandColour(r5,g5,b5)
+            cover[i]=a>=0.5
           end end
+          -- a walkway's planks get no snow, so no prints either
+          local board=seCore.boards and seCore.boards(sandy,cover) or {}
+          local n=0
+          for i=0,255 do if snowy[i] and not board[i] then n=n+1 end end
           v=n>=128
           memo[key]=v
           return v
@@ -1078,6 +1086,31 @@ return function(data, encode)
         local walkers=setmetatable({},{__mode="k"}) -- other people: their last seen step
         local SAND={sand_footprints=true,deep_sand_footprints=true}
         local MAX_PRINTS=96
+        -- Where the map the player came from lies in the new map's cells, when the two are
+        -- joined (walking over the seam); nil after a door, a warp or anything else
+        local function crossedFrom(from,to)
+          if from==nil or to==nil then return nil end
+          local game=GameRuntime and GameRuntime._game
+          local maps=game and game.data and game.data.maps
+          local Conn=try("src.core.game3.connections")
+          local def=(Map.currentDef and Map.currentDef()) or (maps and maps[to])
+          local old=maps and maps[from]
+          if not (Conn and type(Conn.each)=="function" and type(Conn.sizeOf)=="function" and def and old) then return nil end
+          local okE,list=pcall(Conn.each,def)
+          if not okE then return nil end
+          local w,h=Conn.sizeOf(def)
+          local ow,oh=Conn.sizeOf(old)
+          for _,c in ipairs(list) do
+            if c.map==from then
+              local off=tonumber(c.offset) or 0
+              if c.dir=="north" then return off,-oh
+              elseif c.dir=="south" then return off,h
+              elseif c.dir=="west" then return -ow,off
+              elseif c.dir=="east" then return w,off end
+            end
+          end
+          return nil
+        end
         local function addPrint(sh,cx,cy,frame,hflip,vflip)
           if #prints>=MAX_PRINTS then table.remove(prints,1) end
           prints[#prints+1]={sheet=sh,cx=cx,cy=cy,frame=frame,hflip=hflip,vflip=vflip,timer=0,alpha=1}
@@ -1126,7 +1159,16 @@ return function(data, encode)
           pcall(function()
             local map=Map and Map.current
             if map~=lastMap then
-              lastMap,prints,lastCx,lastCy,lastMoving,lastDir=map,{},nil,nil,false,nil
+              -- Walked over into a joined map: the prints stay where they were and go on
+              -- fading (moved into the new map's cells). Any other way in: none.
+              local dx,dy=crossedFrom(lastMap,map)
+              if dx then
+                for _,p in ipairs(prints) do p.cx,p.cy=p.cx+dx,p.cy+dy end
+                if lastCx then lastCx,lastCy=lastCx+dx,lastCy+dy end
+                lastMap=map
+              else
+                lastMap,prints,lastCx,lastCy,lastMoving,lastDir=map,{},nil,nil,false,nil
+              end
               walkers=setmetatable({},{__mode="k"})
             end
             for i=#prints,1,-1 do

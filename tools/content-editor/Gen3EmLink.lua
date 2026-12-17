@@ -793,7 +793,10 @@ end
 
 function M.emit(project, encode, out)
   if not M.used(project) then return end
-  assert(M.host(project), "Emerald maps and tilesets can only be used in FireRed and LeafGreen projects")
+  -- Ruby / Sapphire on Emerald's maps (Gen3EmHoenn) has its own, smaller game side
+  local EmHoenn = require("Gen3EmHoenn")
+  if EmHoenn.host(project) then return EmHoenn.emit(project, encode, out) end
+  assert(M.host(project), "Emerald maps and tilesets can only be used in FireRed, LeafGreen, Ruby and Sapphire projects")
   local wild, respawn = nil, nil
   local own = {}
   for id, def in pairs((project.gen3 or {}).maps or {}) do

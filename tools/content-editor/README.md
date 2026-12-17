@@ -933,6 +933,18 @@ turn on and says to import Emerald first. Turning the patch off hides Emerald
 from the pickers; maps already using it keep it. Clean Project keeps the patch
 as it was (without the imported region).
 
+## Emerald's Hoenn in Ruby and Sapphire
+
+GAME PATCHES > **Emerald's Hoenn** (Ruby and Sapphire projects) plays the game's own story on Emerald's maps. Each map that Emerald also has takes Emerald's layout and tiles; its people, trainers, items, signs, doors and scripts stay Ruby / Sapphire's.
+
+- Where Emerald moved the ground, the map's people, doors, triggers and signs move too: to where Emerald has the same one close by, or to the nearest free tile. The moves are saved as ordinary edits to the map's events. Description lists anything to check by hand.
+- Towns, cities and routes are always swapped. A building or cave is swapped when Emerald's version can take the game's events as they are: same size, the same doors to the same places, and no script that changes a tile Emerald moved. Places Emerald only renamed (the League's halls, the dive spots, a few houses) count as the same place. The ones Emerald rebuilt (some Gyms, the Pokemon Center upstairs, the Trick House) keep the game's own map; Description lists them. Turn the switch off and on again after an update to pick up new maps.
+- Emerald-only places a door leads to are added as new maps of the game's (RU_ / SA_<name>), with their doors, signs, everyday people and wild Pokemon: Altering Cave, Mirage Tower, Desert Underpass, Steven's cave in Meteor Falls, Trainer Hill, Emerald's Magma Hideout (as EMERALD_MAGMA_HIDEOUT_1F beside the game's own), Terra and Marine Cave, Sootopolis's extra house. They come without Emerald's story: no trainers, items, legendary Pokemon or scripted scenes, and doors Emerald opens with a script stay shut. Places only a script leads to (the Battle Frontier, Navel Rock, Birth and Faraway Island) are not added yet.
+- Contest hall or Battle Tent: Slateport, Verdanturf and Fallarbor each keep their contest hall unless you turn on that town's Battle Tent setting. A tent is the lobby only for now (tent battles need Emerald's own scripts), and choosing it closes that town's contest hall.
+- Maps you have already edited are left alone. Turning it off puts the swapped maps back on the game's own layouts and events.
+- The maps and tiles are read from an Emerald import (yours in the editor, the player's in the game). The mod holds only their names. Players without Emerald imported can't turn the mod on, and it says why.
+- With the Real Time Clock on, Emerald's tilesets get Emerald's night looks.
+
 ## Kanto and Hoenn Region in a Clean Project
 
 Clean Project hides the game's own maps. **GAME PATCHES → Kanto Region**

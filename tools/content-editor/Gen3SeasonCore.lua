@@ -187,6 +187,38 @@ end
 Core.FLOOR_RINGS = 8
 -- The smallest shut-in pocket of sand (pixels) that is dusted
 Core.SAND_POCKET = 2
+-- The smallest framed sand-coloured patch inside a walkable tile that is taken for a board
+Core.BOARD_SIZE = 40
+-- Boards: sand-coloured patches framed all round inside a tile (a wooden walkway's
+-- planks), not ground; ground runs out to the tile's edge. `sandy`/`cover`: per pixel
+-- (index y*16+x). Returns the set of board pixels and whether there are any.
+function Core.boards(sandy, cover)
+  local board, any, seen = {}, false, {}
+  for i = 0, 255 do
+    if not seen[i] and sandy[i] and not cover[i] then
+      local part, q, edge = { i }, 1, false
+      seen[i] = true
+      while q <= #part do
+        local j = part[q]; q = q + 1
+        local jx, jy = j % 16, math.floor(j / 16)
+        if jx == 0 or jy == 0 or jx == 15 or jy == 15 then edge = true end
+        for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+          local nx, ny = jx + d[1], jy + d[2]
+          local nj = ny * 16 + nx
+          if nx >= 0 and nx < 16 and ny >= 0 and ny < 16 and not seen[nj] and sandy[nj] and not cover[nj] then
+            seen[nj] = true; part[#part + 1] = nj
+          end
+        end
+      end
+      if not edge and #part >= Core.BOARD_SIZE then
+        for _, j in ipairs(part) do board[j] = true end
+        any = true
+      end
+    end
+  end
+  return board, any
+end
+
 -- Where the ground gets dusted, per map
 function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
   local RINGS, POCKET = Core.FLOOR_RINGS, Core.SAND_POCKET
@@ -214,6 +246,7 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
         t.colour[py * 16 + px] = key
         if cv then t.covered = true end
       end end
+      t.board, t.boards = Core.boards(t.sandy, t.cover)
     end
     info[mid] = t
     return t
@@ -231,15 +264,16 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
     if gx < 0 or gy < 0 or gx >= W or gy >= h * 16 then return false end
     local cell = math.floor(gy / 16) * w + math.floor(gx / 16)
     if not floor[cell] then return false end
-    return not infoOf(mids[cell]).cover[(gy % 16) * 16 + gx % 16]
+    local t, i = infoOf(mids[cell]), (gy % 16) * 16 + gx % 16
+    return not t.cover[i] and not (t.board and t.board[i])
   end
   for cell in pairs(floor) do
     local t = infoOf(mids[cell])
-    if not t.covered then tiles[cell] = true
+    if not t.covered and not t.boards then tiles[cell] = true
     else
       local bx, by = (cell % w) * 16, math.floor(cell / w) * 16
       for i = 0, 255 do
-        if t.sandy[i] and not t.cover[i] then pixels[(by + math.floor(i / 16)) * W + bx + i % 16] = true end
+        if t.sandy[i] and not t.cover[i] and not t.board[i] then pixels[(by + math.floor(i / 16)) * W + bx + i % 16] = true end
       end
     end
   end

@@ -126,15 +126,30 @@ end
 
 -- The other region's default night looks, under the import's tileset names
 local importLooks = {}
+-- Ruby / Sapphire on Emerald's maps (GAME PATCHES > Emerald's Hoenn): Emerald's tilesets, as em__<tileset>
+function M.emeraldHoennOn(project)
+  local game = gameOf(project)
+  return (project or {}).gen3EmHoenn == true and (game == "ruby" or game == "sapphire")
+end
+
 function M.importedLooks(project)
-  if not M.importOn(project) then return {} end
+  local on, hoenn = M.importOn(project), M.emeraldHoennOn(project)
+  if not (on or hoenn) then return {} end
   local info = M.importInfo(project)
-  local key = info.looks .. "|" .. info.pair
+  local key = (on and (info.looks .. "|" .. info.pair) or "") .. (hoenn and "+em__" or "")
   if not importLooks[key] then
     local out = {}
-    local ok, looks = pcall(require, info.looks)
-    if ok and type(looks) == "table" then
-      for pair, set in pairs(looks) do out[info.pair .. pair] = set end
+    if on then
+      local ok, looks = pcall(require, info.looks)
+      if ok and type(looks) == "table" then
+        for pair, set in pairs(looks) do out[info.pair .. pair] = set end
+      end
+    end
+    if hoenn then
+      local ok, looks = pcall(require, "Gen3DayNightHoennDefaults")
+      if ok and type(looks) == "table" then
+        for pair, set in pairs(looks) do out["em__" .. pair] = set end
+      end
     end
     importLooks[key] = out
   end
@@ -179,8 +194,11 @@ function M.addImportedLooks(project)
     if d.importLooks then d.importLooks = nil end
     return 0
   end
-  if d.importLooks then return 0 end
-  d.importLooks = true
+  -- once for each: the other region's, and Emerald's Hoenn's
+  local want = (M.importOn(project) and "i" or "") .. (M.emeraldHoennOn(project) and "e" or "")
+  local had = d.importLooks == true and "i" or d.importLooks or ""
+  if had == want then return 0 end
+  d.importLooks = want == "i" and true or want
   local n = 0
   for pair, set in pairs(far) do
     if not (d.paint and d.paint[pair]) then

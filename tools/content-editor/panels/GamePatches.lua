@@ -5,7 +5,8 @@
 -- FireRed / LeafGreen also get encounter tables as a setting of the clock,
 -- Emerald Maps (Gen3EmLink) and Kanto Region (Gen3KantoRegion). Emerald:
 -- Hoenn Region (Gen3HoennRegion). Ruby, Sapphire, and Emerald: FireRed Maps
--- (Gen3FrLink) and the System Clock (Gen3SystemClock). All five: Johto
+-- (Gen3FrLink) and the System Clock (Gen3SystemClock). Ruby and Sapphire:
+-- Emerald's Hoenn (Gen3EmHoenn). All five: Johto
 -- Region, Hoenn Link and Kanto Link (Gen3JohtoRegion).
 --
 -- Each patch is a title, one line under it and an Off / On switch; what it
@@ -253,6 +254,38 @@ local function emeraldMapsText(S)
   }
 end
 
+local function emHoennText(S)
+  local EmHoenn = require("Gen3EmHoenn")
+  local link = require("Gen3EmLink").editor()
+  local lines = {
+    "Play this Ruby / Sapphire mod on Emerald's maps. Each of the game's maps that Emerald also has takes Emerald's layout and tiles; its people, trainers, items, signs, doors and scripts stay Ruby / Sapphire's, so the story is the same.",
+    "Where Emerald moved the ground, the map's people, doors, triggers and signs move with it: to where Emerald has the same one, or to the nearest free tile. Those moves are saved as ordinary edits to the map's events, so you can change them like any other.",
+    "Towns, cities and routes are always swapped. A building or cave is swapped when Emerald's version can take this game's events as they are: same size, the same doors to the same places, and no script that changes a tile Emerald moved. Places Emerald only renamed (the League's halls, the dive spots, a few houses) count as the same place. The ones Emerald rebuilt (some Gyms, the Pokemon Center upstairs, the Trick House) keep the game's own map, and are listed below.",
+    "Emerald-only places a door leads to are added as new maps of this game's, with their doors, signs, everyday people and wild Pokemon: Altering Cave, Mirage Tower, Desert Underpass, Steven's cave in Meteor Falls, Trainer Hill, Emerald's Magma Hideout, Terra and Marine Cave, Sootopolis's extra house. They come without Emerald's story: no trainers, items, legendary Pokemon or scripted scenes, and doors Emerald opens with a script (the Magma Hideout, Terra and Marine Cave) stay shut. Places only a script leads to (the Battle Frontier, Navel Rock, Birth and Faraway Island) are not added yet.",
+    "Contest hall or Battle Tent: in Slateport, Verdanturf and Fallarbor, Emerald put a Battle Tent in the contest hall's building. Each town keeps its contest hall unless you choose the tent below. A tent is the lobby only for now (its people talk; tent battles need Emerald's own scripts), and choosing it closes that town's contest hall.",
+    "Turn the switch off and on again after an update to pick up new maps.",
+    "Maps whose layout you have already edited are left alone. Events you edited are kept: a person whose script or look you changed keeps it and still moves with the ground; a person you added or moved stays where you put them (stepping aside only if Emerald has a wall there). That holds for edits made after the swap too, and when you swap again. Turning it off puts every swapped map back on the game's own layout, and its events back to yours where you had edited them, else the game's.",
+    "The maps are read from an Emerald import: yours in the editor, the player's in the game. The mod itself holds no Emerald graphics or maps, only their names. Players need Emerald imported: without it the mod doesn't turn on and says so.",
+    link and "Found your Emerald import." or "No Emerald import found: import one in PROJECT first.",
+  }
+  local report = S.project.gen3EmHoennReport
+  if EmHoenn.enabled(S.project) and type(report) == "table" then
+    local checks, shown = {}, 0
+    local kept = {}
+    for _, line in ipairs(report) do
+      if line:find("CHECK", 1, true) or line:find("left alone", 1, true) then checks[#checks + 1] = line end
+      local name = line:match("^([%w_]+): KEPT")
+      if name then kept[#kept + 1] = (name:gsub("_", " "):lower()) end
+    end
+    lines[#lines + 1] = ("Last switch-on: %d notes. To check by hand: %d."):format(#report, #checks)
+    for _, line in ipairs(checks) do
+      if shown < 12 then lines[#lines + 1] = line; shown = shown + 1 end
+    end
+    if #kept > 0 then lines[#lines + 1] = ("Kept on the game's own map (%d): %s."):format(#kept, table.concat(kept, ", ")) end
+  end
+  return "Emerald's Hoenn", lines
+end
+
 local function kantoText(S)
   local Kanto = require("Gen3KantoRegion")
   return "Kanto Region", {
@@ -299,7 +332,8 @@ M.describe = { johto = johtoText, johtohoenn = johtoText, johtokanto = johtoText
   systemClock = systemClockText, firered = fireRedText, frwild = fireRedText, frpeople = fireRedText,
   hoenn = hoennText, hoennwild = hoennText, hoennpeople = hoennText,
   kanto = kantoText, kantowild = kantoText, kantopeople = kantoText,
-  emmaps = emeraldMapsText, emwild = emeraldMapsText, empeople = emeraldMapsText }
+  emmaps = emeraldMapsText, emwild = emeraldMapsText, empeople = emeraldMapsText, emhoenn = emHoennText,
+  emtent_SLATEPORT_CITY = emHoennText, emtent_VERDANTURF_TOWN = emHoennText, emtent_FALLARBOR_TOWN = emHoennText }
 
 -- Why a Johto button can't run yet, worked out at most every two seconds
 -- (the pop-up asks every frame and the check reads every tileset).
@@ -707,6 +741,43 @@ M.PATCHES = {
     },
   },
   {
+    id = "emhoenn", rs = true, title = "Emerald's Hoenn", subtitle = "This game's story on Emerald's maps, from an Emerald import",
+    isOn = function(S) return require("Gen3EmHoenn").enabled(S.project) end,
+    setOn = function(S, on)
+      local changed, message = require("Gen3EmHoenn").setEnabled(S, on)
+      S._emHoennStatus = message
+      if not changed and message then S.status = message end
+      return changed
+    end,
+    statusFor = function(S) return S._emHoennStatus end,
+    status = { on = "Emerald's Hoenn on: the maps use Emerald's layouts (Description lists what was kept)",
+      off = "Emerald's Hoenn off: the maps are back on the game's own layouts" },
+    note = function(S)
+      if not require("Gen3EmLink").editor() then return "No Emerald import found" end
+      local n = 0
+      for _ in pairs(S.project.gen3EmHoennMaps or {}) do n = n + 1 end
+      return n > 0 and (n .. " maps on Emerald's layout") or S._emHoennStatus
+    end,
+    subs = (function()
+      local out = {}
+      for _, row in ipairs({ { "SLATEPORT_CITY", "Slateport" }, { "VERDANTURF_TOWN", "Verdanturf" }, { "FALLARBOR_TOWN", "Fallarbor" } }) do
+        local town, name = row[1], row[2]
+        out[#out + 1] = {
+          id = "emtent_" .. town, title = name .. " Battle Tent", subtitle = "Emerald's Battle Tent instead of " .. name .. "'s contest hall",
+          isOn = function(S) return require("Gen3EmHoenn").tentOn(S.project, town) end,
+          setOn = function(S, on)
+            local done, why = require("Gen3EmHoenn").setTent(S, town, on)
+            if not done and why then S.status = why end
+            return done
+          end,
+          status = { on = name .. ": the building is Emerald's Battle Tent lobby (tent battles don't run yet); the contest hall is closed",
+            off = name .. ": the building is the game's own contest hall" },
+        }
+      end
+      return out
+    end)(),
+  },
+  {
     id = "kanto", kanto = true, title = "Kanto Region", subtitle = "The game's own maps in the mod, without the story",
     action = { label = "Re-import region", confirm = "kanto", kind = "ghost",
       tooltip = "Kanto is already in the game. Only needed if you deleted or changed the originals: adds every Kanto and Sevii map again, connected, as FR_KANTO_ maps -- asks first" },
@@ -861,6 +932,7 @@ function M.draw(S, x, y, w, h, App)
     if (patch.id ~= "clean" or kanto(S) or emerald(S))
         and (kanto(S) or not patch.kanto)
         and (emerald(S) or not patch.emerald)
+        and (not patch.rs or require("Gen3EmHoenn").host(S.project))
         and (rse or not patch.rse) then
       cy = patchCard(S, App, patch, x, cy, cw)
     end

@@ -8,6 +8,10 @@
 -- emerald/ cache). Without one the mod stops loading with a message, so
 -- nothing Emerald-made ever shows up half there.
 --
+-- A Ruby / Sapphire mod on Emerald's maps (Gen3EmHoenn) uses the same file with
+-- cfg.host = "rse": the tiles, layouts, doors, behaviours and encounter types
+-- below, and none of the FireRed-only parts.
+--
 -- Nothing in the engine is changed. The tileset caches get a proxy that sends
 -- native/em__<pair>/ reads to that import, Emerald's tile animations run on
 -- Emerald's clock next to FireRed's, the behaviour and wild encounter tables
@@ -113,6 +117,10 @@ function M.install(mod,cfg)
   local NATIVE="data/generated/gba/native"
   -- (package.loaded isn't a mod's to read; these are loaded by now anyway)
   local function engine(name) local ok,m=pcall(require,name) return ok and m or nil end
+  -- A Ruby / Sapphire game (Emerald's Hoenn, Gen3EmHoenn): the same family as
+  -- Emerald, so its own tile animation clock, healing machine, deep sand and
+  -- long grass already fit Emerald's tiles.
+  local rse=cfg.host=="rse"
 
   -- Tiles and tile animations: em__ tileset folders read from the import.
   -- Atlases baked from them are not written anywhere.
@@ -156,7 +164,7 @@ function M.install(mod,cfg)
   -- tilesets -- so FireRed's (water, sand edges, flowers) are stepped here on
   -- FireRed's clock (pokefirered tileset_anims.c:223), the same frames and
   -- timing as before.
-  if okA and Anim and Anim.step and Anim._applyKind then
+  if not rse and okA and Anim and Anim.step and Anim._applyKind then
     if not Anim._editorEmLinkAnim then
       Anim._editorEmLinkAnim=true
       local step=Anim.step
@@ -191,7 +199,7 @@ function M.install(mod,cfg)
     local okHeal,Heal=pcall(require,"src.core.game3.pokecenter_heal")
     local okProf,Profile=pcall(require,"src.core.game3.profile")
     local okMap,Map=pcall(require,"src.core.game3.map")
-    if okHeal and okProf and type(Heal)=="table" and type(Profile)=="table"
+    if not rse and okHeal and okProf and type(Heal)=="table" and type(Profile)=="table"
         and type(Heal.start)=="function" and type(Profile.forSession)=="function" then
       local THEIRS={monitorCenter={124,24},monitor={sheet="pokecenter_monitor",w=24,h=16,corner={-12,-8},
         seq={0,1,0,1,0,1,0,1},durs={16,16,16,16,16,16,16,16},loops=0}}
@@ -362,6 +370,7 @@ function M.install(mod,cfg)
   local function aliases()
     if alias==nil then
       alias=false
+      if rse then return nil end
       local MB=engine("src.core.game3.mb")
       if type(MB)=="table" and MB.id then
         alias={}
@@ -465,10 +474,19 @@ function M.install(mod,cfg)
         local R=engine("src.core.game3.runtime")
         local game=type(R)=="table" and R._game
         local maps=type(game)=="table" and game.data and game.data.maps or {}
-        local def=maps.FR_VIRIDIAN_CITY_POKEMON_CENTER_1F
+        -- cfg.nurseMap (Ruby / Sapphire): a Pokemon Center of the game's own;
+        -- its nurse is the one whose script sets VAR_0x800B before the call
+        local def=maps[cfg.nurseMap or "FR_VIRIDIAN_CITY_POKEMON_CENTER_1F"]
         for _,o in ipairs(def and def.objects or {}) do
+          local isNurse=o.sprite=="SPRITE_NURSE" or tonumber(o.graphicsId or o.graphics)==64
+          if cfg.nurseMap then
+            isNurse=false
+            for _,op in ipairs(Space.bundle.scripts[o.scriptKey] or {}) do
+              if op.op=="setvar" and tonumber(op.var or op[1])==0x800B then isNurse=true end
+            end
+          end
           -- OBJ_EVENT_GFX_NURSE: the nurse's script calls the shared one
-          if o.sprite=="SPRITE_NURSE" or tonumber(o.graphicsId or o.graphics)==64 then
+          if isNurse then
             for _,op in ipairs(Space.bundle.scripts[o.scriptKey] or {}) do
               if op.op=="call" and op.target and not nurseKey then nurseKey=op.target end
             end
