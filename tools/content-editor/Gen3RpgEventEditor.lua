@@ -87,10 +87,12 @@ local function editTrainerBattle(S,row,catalog,x,y,w,App)
   K.caption(x,y,"Trainer");y=y+23*K.scale
   local ids,labels={},{}
   for id,rec in pairs(S.data.trainers or {}) do
-    if type(rec)=="table" and type(rec.index)=="number" then local key=tostring(rec.index);ids[#ids+1]=key;labels[key]=tostring(rec.name or rec.trainerName or id).."  ("..key..")" end
+    local index=type(rec)=="table" and (tonumber(rec.index) or tonumber(id))
+    if index then local key=tostring(index);ids[#ids+1]=key;labels[key]=tostring(rec.name or rec.trainerName or id).."  ("..key..")" end
   end
   for id,rec in pairs(S.project.trainers or {}) do
-    if type(rec)=="table" and type(rec.index)=="number" then local key=tostring(rec.index);if not labels[key] then ids[#ids+1]=key end;labels[key]=tostring(rec.name or id).."  ("..key..")" end
+    local index=type(rec)=="table" and (tonumber(rec.index) or tonumber(id))
+    if index then local key=tostring(index);if not labels[key] then ids[#ids+1]=key end;labels[key]=tostring(rec.name or id).."  ("..key..")" end
   end
   table.sort(ids,require("Gen3Labels").natural)
   choice(S,x,y,w,row.trainer,ids,labels,"CHOOSE TRAINER",function(id)

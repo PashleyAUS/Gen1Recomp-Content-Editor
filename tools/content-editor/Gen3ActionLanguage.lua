@@ -352,9 +352,11 @@ function M.choiceData(S,kind,current)
   if bucket then
     for _,records in ipairs({(S.data or {})[bucket] or {},(S.project or {})[bucket] or {}}) do
       for id,record in pairs(records) do
-        if type(record)=="table" and type(record.index)=="number" then
+        -- Gen 3 trainers carry no index field: their number is their id ("326").
+        local index=type(record)=="table" and (tonumber(record.index) or kind=="trainer" and tonumber(id))
+        if index then
           local name=record.name or record.trainerName or tostring(id):gsub("^MOVE_",""):gsub("^SPECIES_",""):gsub("_"," ")
-          labels[tostring(record.index)]=tostring(name).." ("..record.index..")"
+          labels[tostring(index)]=tostring(name).." ("..index..")"
         end
       end
     end
