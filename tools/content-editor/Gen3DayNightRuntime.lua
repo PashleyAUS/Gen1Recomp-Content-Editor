@@ -803,7 +803,8 @@ return function(data, encode)
           if over then r,g,b,a=over:getPixel(sx,sy) end
           local top=a>=0.5
           if not top then r,g,b=under:getPixel(sx,sy) end
-          return seCore.isSandColour(math.floor(r*31+0.5),math.floor(g*31+0.5),math.floor(b*31+0.5)),top
+          local r5,g5,b5=math.floor(r*31+0.5),math.floor(g*31+0.5),math.floor(b*31+0.5)
+          return seCore.isSandColour(r5,g5,b5),top,r5*1024+g5*32+b5
         end
       end
       local tiles,pixels=seCore.floorMask(w,h,function(x,y)
@@ -814,7 +815,7 @@ return function(data, encode)
       end,function(x,y,cm)
         local i,p,lx,ly=at(x,y)
         if not i then return false end
-        if p.beh and sand[p.beh[cm%BIG]] then return true end
+        if p.beh and sand[p.beh[cm%BIG]] then return true,true end
         local ok,coll=pcall(p.L.collAt,p.L,lx,ly)
         return ok and tonumber(coll)==0
       end,pixel,function(cm)

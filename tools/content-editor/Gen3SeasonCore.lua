@@ -183,8 +183,13 @@ function Core.snowsOver(r, g, b)
   return Core.isGreen(r / 31, g / 31, b / 31) or Core.isSandColour(r, g, b)
 end
 
+-- How far past the walkable ground (in cells) its sand may run on
+Core.FLOOR_RINGS = 8
+-- The smallest shut-in pocket of sand (pixels) that is dusted
+Core.SAND_POCKET = 2
 -- Where the ground gets dusted, per map
 function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
+  local RINGS, POCKET = Core.FLOOR_RINGS, Core.SAND_POCKET
   local mids, count = {}, {}
   for y = 0, h - 1 do for x = 0, w - 1 do
     local mid = midAt(x, y)
@@ -200,12 +205,13 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
   local function infoOf(mid)
     local t = info[mid]
     if t then return t end
-    t = { sandy = {}, cover = {}, covered = false }
+    t = { sandy = {}, cover = {}, colour = {}, covered = false }
     if pixel then
       for py = 0, 15 do for px = 0, 15 do
-        local s, cv = pixel(mid, px, py)
+        local s, cv, key = pixel(mid, px, py)
         t.sandy[py * 16 + px] = s == true
         t.cover[py * 16 + px] = cv == true
+        t.colour[py * 16 + px] = key
         if cv then t.covered = true end
       end end
     end
@@ -214,8 +220,12 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
   end
   local W = w * 16
   local tiles, pixels, floor = {}, {}, {}
+  local beach = {}
   for cell, mid in pairs(mids) do
-    if count[mid] >= 3 and isFloor(cell % w, math.floor(cell / w), mid) then floor[cell] = true end
+    if count[mid] >= 3 then
+      local yes, sand = isFloor(cell % w, math.floor(cell / w), mid)
+      if yes then floor[cell] = true; beach[cell] = sand == true end
+    end
   end
   local function floorPixel(gx, gy)
     if gx < 0 or gy < 0 or gx >= W or gy >= h * 16 then return false end
@@ -235,22 +245,66 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
   end
   if not pixel then return tiles, pixels end
   -- next to the floor
-  local cand = {}
-  for y = 0, h - 1 do for x = 0, w - 1 do
-    local cell = y * w + x
-    if mids[cell] and not floor[cell] then
+  -- (cells up to RINGS away, so ground that runs on past the first ring of
+  -- rock or shore -- a strip of beach beside a big rock -- is reached too)
+  local cand, ring = {}, {}
+  for cell in pairs(floor) do ring[#ring + 1] = cell end
+  for n = 1, RINGS do
+    local nextRing = {}
+    for _, c in ipairs(ring) do
+      local x, y = c % w, math.floor(c / w)
       for dy = -1, 1 do for dx = -1, 1 do
         local xx, yy = x + dx, y + dy
-        if xx >= 0 and xx < w and yy >= 0 and yy < h and floor[yy * w + xx] then cand[cell] = true end
+        local cell = yy * w + xx
+        if xx >= 0 and xx < w and yy >= 0 and yy < h and mids[cell] and not floor[cell] and not cand[cell] then
+          cand[cell] = n; nextRing[#nextRing + 1] = cell
+        end
       end end
     end
-  end end
+    ring = nextRing
+  end
+  -- past the first ring, only the colours of the sand underfoot (a beach
+  -- running on beside a big rock), never a path's: cliffs share those
+  local floorColour, tally = {}, {}
+  for cell in pairs(floor) do
+    local t = beach[cell] and infoOf(mids[cell])
+    if t then
+      for i = 0, 255 do
+        local c = t.colour[i]
+        if t.sandy[i] and not t.cover[i] and c then floorColour[c] = true; tally[c] = (tally[c] or 0) + 1 end
+      end
+    end
+  end
+  -- the sand's own colour (its most common)
+  local main, most = nil, 0
+  for c, n in pairs(tally) do if n > most or (n == most and c < main) then main, most = c, n end end
+  -- that colour, or a darker shade of it (the shadow under a beach tree);
+  -- walls and pillars are a redder sand, so a different hue
+  local function hueOf(c)
+    local r, g, b = math.floor(c / 1024) / 31, math.floor(c / 32) % 32 / 31, c % 32 / 31
+    local mx, mn = math.max(r, g, b), math.min(r, g, b)
+    if mx - mn < 0.01 then return nil, mx end
+    local hh
+    if mx == r then hh = ((g - b) / (mx - mn)) % 6 elseif mx == g then hh = (b - r) / (mx - mn) + 2 else hh = (r - g) / (mx - mn) + 4 end
+    return hh * 60, mx
+  end
+  local mainHue, mainV = nil, 0
+  if main then mainHue, mainV = hueOf(main) end
+  local function nearMain(c)
+    if not (c and main and mainHue) then return false end
+    if c == main then return true end
+    local hh, v = hueOf(c)
+    return hh ~= nil and math.abs(hh - mainHue) <= 5 and v <= mainV + 0.01
+  end
   local function ground(gx, gy)
     if gx < 0 or gy < 0 or gx >= W or gy >= h * 16 then return false end
     local cell = math.floor(gy / 16) * w + math.floor(gx / 16)
-    if not cand[cell] then return false end
+    local n = cand[cell]
+    if not n then return false end
     local t, i = infoOf(mids[cell]), (gy % 16) * 16 + gx % 16
-    return t.sandy[i] and not t.cover[i]
+    if not t.sandy[i] or t.cover[i] then return false end
+    local c = t.colour[i]
+    return n == 1 or (c ~= nil and (floorColour[c] == true or nearMain(c)))
   end
   local done, fill = {}, {}
   local D4 = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
@@ -275,6 +329,49 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
       local nx, ny = gx + d[1], gy + d[2]
       local nk = ny * W + nx
       if not done[nk] and ground(nx, ny) then done[nk] = true; fill[#fill + 1] = nk end
+    end
+  end
+  -- a pocket of sand shut in by rock (a corner between a big rock and a
+  -- cliff, or between trees), near the walkable ground: all of it in the colours of the sand
+  -- underfoot, and mostly its main colour, so it is sand too (a wall or a door
+  -- pillar in a lighter shade is not). A pocket may run on over several cells.
+  if next(floorColour) then
+    local function pocketPixel(gx, gy)
+      if gx < 0 or gy < 0 or gx >= W or gy >= h * 16 then return nil end
+      local cell = math.floor(gy / 16) * w + math.floor(gx / 16)
+      if not cand[cell] then return nil end
+      local t, i = infoOf(mids[cell]), (gy % 16) * 16 + gx % 16
+      if not t.sandy[i] or t.cover[i] then return nil end
+      return t.colour[i], cand[cell]
+    end
+    for cell in pairs(cand) do
+      do
+        local bx, by = (cell % w) * 16, math.floor(cell / w) * 16
+        for i = 0, 255 do
+          local k = (by + math.floor(i / 16)) * W + bx + i % 16
+          if not done[k] and pocketPixel(k % W, math.floor(k / W)) then
+            local part, all, plain, q = { k }, true, 0, 1
+            done[k] = true
+            while q <= #part do
+              local kk = part[q]; q = q + 1
+              local gx, gy = kk % W, math.floor(kk / W)
+              local c = pocketPixel(gx, gy)
+              if not (floorColour[c or false] or nearMain(c)) then all = false end
+              if c == main then plain = plain + 1 end
+              for _, d in ipairs(D4) do
+                local nx, ny = gx + d[1], gy + d[2]
+                local nk = ny * W + nx
+                if nx >= 0 and nx < W and not done[nk] and pocketPixel(nx, ny) then done[nk] = true; part[#part + 1] = nk end
+              end
+            end
+            -- mostly the sand's main colour; a big patch (a beach tree's shadow:
+            -- plain sand round a darker middle) may be half of it
+            if all and #part >= POCKET and (plain * 10 >= #part * 6 or (#part >= 64 and plain * 2 >= #part)) then
+              for _, kk in ipairs(part) do pixels[kk] = true end
+            end
+          end
+        end
+      end
     end
   end
   return tiles, pixels
