@@ -44,6 +44,11 @@ function M.compile(project)
   for parent, family in pairs(project.gen3Forms or {}) do
     local base = records[parent]
     local baseIndex = type(base) == "table" and tonumber(base.index) or nil
+    if not baseIndex then
+      -- (a Pokemon the mod hasn't changed: the editor's own record of it)
+      local wide = type(project.pokemon) == "table" and project.pokemon[parent] or nil
+      baseIndex = type(wide) == "table" and tonumber(wide.index) or nil
+    end
     for i, row in ipairs(type(family) == "table" and family.forms or {}) do
       local rec = i > 1 and records[row.species]
       if type(rec) == "table" and tonumber(rec.index) then
@@ -73,11 +78,44 @@ function M.emit(project, encode, out)
   -- them keep their target (Gen3NewPokemon.lua).
   local dexInstalled=false
   local nationalInstalled=false
-  local Pokemon0=package.loaded["src.core.game3.pokemon"]
+  local homeInstalled=false
+  local Pokemon0
   local function parentIndex(p)
     if type(p)=="number" then return p end
-    local P=Pokemon0 or package.loaded["src.core.game3.pokemon"]
-    return P and P.speciesFromName and tonumber(P.speciesFromName(p)) or nil
+    if not Pokemon0 then
+      -- (a mod's code has no package.loaded: the game's module comes by require)
+      local ok,P=pcall(require,"src.core.game3.pokemon")
+      if ok and type(P)=="table" then Pokemon0=P end
+    end
+    local P=Pokemon0
+    if not (P and type(P.speciesFromName)=="function") then return nil end
+    local ok,n=pcall(P.speciesFromName,p)
+    return ok and tonumber(n) or nil
+  end
+  -- The Pokemon a National number belongs to, never one of its forms: the
+  -- form's own Pokemon, or failing that the lowest-numbered Pokemon the game
+  -- gives that number.
+  local homes={}
+  local function home(nat)
+    nat=tonumber(nat)
+    if not nat then return nil end
+    if homes[nat]~=nil then return homes[nat] or nil end
+    local forms=newPokemon.forms or {}
+    local found
+    for form,parent in pairs(forms) do
+      if newPokemon.national[form]==nat then
+        local p=parentIndex(parent)
+        if p and p>0 and not forms[p] then found=p;break end
+      end
+    end
+    if not found then
+      local pack=Pokemon0 and Pokemon0._national
+      for sp,n in pairs(type(pack)=="table" and type(pack.toNational)=="table" and pack.toNational or {}) do
+        if n==nat and type(sp)=="number" and sp>0 and not forms[sp] and (not found or sp<found) then found=sp end
+      end
+    end
+    homes[nat]=found or false
+    return found
   end
   -- A form with no Pokedex text of its own reads its parent's.
   local function formText(entries)
@@ -128,7 +166,9 @@ function M.emit(project, encode, out)
     end
     local okP,Pokemon=pcall(require,"src.core.game3.pokemon")
     if not okP or type(Pokemon)~="table" then return end
+    Pokemon0=Pokemon
     local function mendNational()
+      homes={}
       local pack=Pokemon._national
       if not pack then return end
       pack.toNational=pack.toNational or {};pack.toSpecies=pack.toSpecies or {}
@@ -137,8 +177,11 @@ function M.emit(project, encode, out)
         pack.toNational[species]=nat
         -- Forms keep their parent's reverse mapping. Kanto and Johto numbers
         -- (1-251) are their own species without an entry in the pack.
+        -- A form found holding the number hands it back to its Pokemon: a
+        -- number past 251 left with nobody shows as an unknown Pokemon.
         local old=pack.toSpecies[nat]
-        if old and forms[old] then pack.toSpecies[nat]=nil;old=nil end
+        if old and forms[old] then old=home(nat);pack.toSpecies[nat]=old end
+        if forms[species] and (not old or old==0) and nat>251 then old=home(nat);pack.toSpecies[nat]=old end
         if not old and nat<=251 then old=nat end
         if not forms[species] and (not old or old==0 or (nat>386 and (not newPokemon.new[old] or species<old))) then
           pack.toSpecies[nat]=species
@@ -149,6 +192,24 @@ function M.emit(project, encode, out)
     if not nationalInstalled and type(Pokemon.onReload)=="function" then
       Pokemon.onReload(mendNational)
       nationalInstalled=true
+    end
+    -- Whatever else moves a number afterwards: asked which Pokemon a number
+    -- is, the answer is never nobody and never a form while it has an owner.
+    if not homeInstalled and type(Pokemon.speciesFromNational)=="function" then
+      local from=Pokemon.speciesFromNational
+      Pokemon.speciesFromNational=function(nat,...)
+        local sp=from(nat,...)
+        local forms=newPokemon.forms or {}
+        if sp and sp~=0 and not forms[sp] then return sp end
+        local n=tonumber(nat)
+        local owner
+        for form in pairs(forms) do
+          if newPokemon.national[form]==n then owner=home(n);break end
+        end
+        if owner then return owner end
+        return sp
+      end
+      homeInstalled=true
     end
     if type(Pokemon.evolutions)~="function" then return end
     local byNum
