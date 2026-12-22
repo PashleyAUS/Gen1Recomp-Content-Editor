@@ -131,6 +131,14 @@ bool onFloor(vec2 w) {
   if (cell.x < 0.0 || cell.y < 0.0 || cell.x >= floorSize.x || cell.y >= floorSize.y) return false;
   return Texel(floorMask, (cell + 0.5) / floorSize).r > 0.5;
 }
+// a strong-coloured cliff cell (the mask's green channel, where it is not floor)
+bool onCliff(vec2 w) {
+  if (floorSize.x < 0.5) return false;
+  vec2 cell = floor(w / floorScale);
+  if (cell.x < 0.0 || cell.y < 0.0 || cell.x >= floorSize.x || cell.y >= floorSize.y) return false;
+  vec4 m = Texel(floorMask, (cell + 0.5) / floorSize);
+  return m.g > 0.5 && m.r < 0.5;
+}
 // put the weather's change back on a season colour
 vec3 reapply(vec3 s, vec3 b, vec3 w) {
   vec3 dark = s * w / max(b, vec3(1.0));
@@ -154,7 +162,11 @@ vec4 effect(vec4 color, Image tex, vec2 tc, vec2 sc) {
     bool changed = false;
     if (useSnow > 0.5) {
       if (sv.a > 0.5) { s = floor(snowOver(sv.rgb, (sv.a - 0.5) * 2.0) * 31.0 + 0.5); changed = true; }
-      else if (sv.a > 0.1 && onFloor(camPos + sc)) { s = floor(sv.rgb * 31.0 + 0.5); changed = true; } // dusted ground
+      else if (sv.a > 0.29) {
+        if (onFloor(camPos + sc)) { s = floor(sv.rgb * 31.0 + 0.5); changed = true; } // dusted ground
+        else if (sv.a > 0.31) { s = floor(snowOver(k / 31.0, clamp((sv.a - 0.32) / 0.16, 0.0, 1.0)) * 31.0 + 0.5); changed = true; } // rock in a ground colour
+      }
+      else if (sv.a > 0.1 && onCliff(camPos + sc)) { s = floor(snowOver(k / 31.0, clamp((sv.a - 0.12) / 0.16, 0.0, 1.0)) * 31.0 + 0.5); changed = true; } // strong-coloured cliff
     } else if (sv.a > 0.5) { s = floor(sv.rgb * 31.0 + 0.5); changed = true; }
     if (changed) q = reapply(s, k, q);
   }

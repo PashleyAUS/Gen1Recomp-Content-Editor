@@ -116,10 +116,86 @@ function Core.snowOver(r, g, b, k)
   return mix(r, Core.SNOW[1], k), mix(g, Core.SNOW[2], k), mix(b, Core.SNOW[3], k)
 end
 
+-- Bare rock in winter: how much snow lies on a 5-bit colour, or nil when it is not rock.
+-- Three families, measured on the games' cliffs: the pink-brown ramp (Hoenn's and Kanto's
+-- mountains, the ash ground), Kanto's tan mountain tops, and Hoenn's olive cliffs.
+-- Strong colours (roofs, Mt. Chimney's red faces) and greys are left alone.
+function Core.rockSnow(r, g, b)
+  local h, s, v = hsv(r / 31, g / 31, b / 31)
+  local rock
+  if h <= 20 or h >= 325 then
+    rock = s <= 0.5 and v >= 0.35 and (s >= 0.2 or (s >= 0.12 and v >= 0.85))
+  elseif h < 40 then
+    rock = s >= 0.15 and s <= 0.3 and v >= 0.8
+  elseif h <= 66 then
+    rock = s >= 0.15 and s <= 0.42 and v >= 0.3
+  end
+  if not rock then return nil end
+  return Core.snowAmount(v)
+end
+
+-- Strong-coloured rock: Mt. Chimney's red faces, Fallarbor's orange cliffs. Roofs share these
+-- colours, so this snow only goes on cliff cells (Core.cliffCells), never by colour alone.
+-- Returns the snow amount and whether it is one of the dark shades, or nil.
+function Core.cliffSnow(r, g, b)
+  if Core.isSandColour(r, g, b) or Core.rockSnow(r, g, b) then return nil end
+  local h, s, v = hsv(r / 31, g / 31, b / 31)
+  if h < 5 or h > 35 or s <= 0.5 or v < 0.2 then return nil end
+  -- a little more than plain rock gets: these shades are dark, and would hardly show it
+  return clamp(Core.snowAmount(v) + Core.CLIFF_EXTRA), v < 0.45
+end
+Core.CLIFF_EXTRA = 0.15
+Core.CLIFF_PIXELS = 24 -- a cliff tile has at least this many strong pixels...
+Core.CLIFF_DARK = 0.15 -- ...and this share of them dark (measured: cliffs 0.24-0.57, roofs and walls 0)
+
+-- The cells of a map that are strong-coloured cliff. Same callbacks as Core.floorMask.
+function Core.cliffCells(w, h, midAt, isFloor, pixel)
+  local cells = {}
+  if not pixel then return cells end
+  local kinds, tiles = {}, {}
+  local function cliffTile(mid)
+    local v = tiles[mid]
+    if v == nil then
+      local strong, dark = 0, 0
+      for i = 0, 255 do
+        local _, top, c = pixel(mid, i % 16, math.floor(i / 16))
+        if c and not top then
+          local k = kinds[c]
+          if k == nil then
+            local amount, isDark = Core.cliffSnow(math.floor(c / 1024), math.floor(c / 32) % 32, c % 32)
+            k = amount and (isDark and 2 or 1) or 0
+            kinds[c] = k
+          end
+          if k > 0 then strong = strong + 1 end
+          if k == 2 then dark = dark + 1 end
+        end
+      end
+      v = strong >= Core.CLIFF_PIXELS and dark >= strong * Core.CLIFF_DARK
+      tiles[mid] = v
+    end
+    return v
+  end
+  for y = 0, h - 1 do
+    for x = 0, w - 1 do
+      local mid = midAt(x, y)
+      if mid then
+        local walk, _, water, door = isFloor(x, y, mid)
+        if not walk and not water and not door and cliffTile(mid) then cells[y * w + x] = true end
+      end
+    end
+  end
+  return cells
+end
+
 -- Winter's parts for a 5-bit colour
 function Core.winterParts(r, g, b)
   local fr, fg, fb = r / 31, g / 31, b / 31
-  if not Core.isGreen(fr, fg, fb) then return nil end
+  if not Core.isGreen(fr, fg, fb) then
+    -- rock keeps its colour under the snow (ground colours are dusted through the floor mask)
+    local k = Core.rockSnow(r, g, b)
+    if k and not Core.isSandColour(r, g, b) then return fr, fg, fb, k end
+    return nil
+  end
   local h, s, v = hsv(fr, fg, fb)
   local lr, lg, lb = rgb(AUTUMN_LEAVES(h, s, v))
   local gr, gg, gb = rgb(AUTUMN_GRASS(h, s, v))
@@ -181,42 +257,17 @@ end
 -- Is a colour snow-covered in winter?
 function Core.snowsOver(r, g, b)
   return Core.isGreen(r / 31, g / 31, b / 31) or Core.isSandColour(r, g, b)
+    or (Core.rockSnow(r, g, b) or 0) >= 0.5
 end
 
 -- How far past the walkable ground (in cells) its sand may run on
 Core.FLOOR_RINGS = 8
 -- The smallest shut-in pocket of sand (pixels) that is dusted
 Core.SAND_POCKET = 2
--- The smallest framed sand-coloured patch inside a walkable tile that is taken for a board
-Core.BOARD_SIZE = 40
--- Boards: sand-coloured patches framed all round inside a tile (a wooden walkway's
--- planks), not ground; ground runs out to the tile's edge. `sandy`/`cover`: per pixel
--- (index y*16+x). Returns the set of board pixels and whether there are any.
-function Core.boards(sandy, cover)
-  local board, any, seen = {}, false, {}
-  for i = 0, 255 do
-    if not seen[i] and sandy[i] and not cover[i] then
-      local part, q, edge = { i }, 1, false
-      seen[i] = true
-      while q <= #part do
-        local j = part[q]; q = q + 1
-        local jx, jy = j % 16, math.floor(j / 16)
-        if jx == 0 or jy == 0 or jx == 15 or jy == 15 then edge = true end
-        for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
-          local nx, ny = jx + d[1], jy + d[2]
-          local nj = ny * 16 + nx
-          if nx >= 0 and nx < 16 and ny >= 0 and ny < 16 and not seen[nj] and sandy[nj] and not cover[nj] then
-            seen[nj] = true; part[#part + 1] = nj
-          end
-        end
-      end
-      if not edge and #part >= Core.BOARD_SIZE then
-        for _, j in ipairs(part) do board[j] = true end
-        any = true
-      end
-    end
-  end
-  return board, any
+-- Water, by colour (r, g, b 0..31)
+function Core.isWaterColour(r, g, b)
+  local h, s, v = hsv(r, g, b)
+  return h >= 185 and h <= 250 and s >= 0.3 and v >= 0.35
 end
 
 -- Where the ground gets dusted, per map
@@ -246,12 +297,24 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
         t.colour[py * 16 + px] = key
         if cv then t.covered = true end
       end end
-      t.board, t.boards = Core.boards(t.sandy, t.cover)
     end
     info[mid] = t
     return t
   end
   local W = w * 16
+  -- ground colours: sand, or grass
+  local greens = {}
+  local function isGround(t, i)
+    if t.sandy[i] then return true end
+    local c = t.colour[i]
+    if not c then return false end
+    local g = greens[c]
+    if g == nil then
+      g = Core.isGreen(math.floor(c / 1024), math.floor(c / 32) % 32, c % 32) == true
+      greens[c] = g
+    end
+    return g
+  end
   local tiles, pixels, floor = {}, {}, {}
   local beach = {}
   for cell, mid in pairs(mids) do
@@ -260,24 +323,207 @@ function Core.floorMask(w, h, midAt, isFloor, pixel, uses)
       if yes then floor[cell] = true; beach[cell] = sand == true end
     end
   end
+  local seeds = {} -- ground found in walkable tiles that are not floor (below)
   local function floorPixel(gx, gy)
     if gx < 0 or gy < 0 or gx >= W or gy >= h * 16 then return false end
+    if seeds[gy * W + gx] then return true end
     local cell = math.floor(gy / 16) * w + math.floor(gx / 16)
     if not floor[cell] then return false end
     local t, i = infoOf(mids[cell]), (gy % 16) * 16 + gx % 16
-    return not t.cover[i] and not (t.board and t.board[i])
+    -- the flood starts from ground only: not from a door or a roof that happens to be walkable
+    return not t.cover[i] and isGround(t, i)
   end
   for cell in pairs(floor) do
     local t = infoOf(mids[cell])
-    if not t.covered and not t.boards then tiles[cell] = true
+    if not t.covered then tiles[cell] = true
     else
       local bx, by = (cell % w) * 16, math.floor(cell / w) * 16
       for i = 0, 255 do
-        if t.sandy[i] and not t.cover[i] and not t.board[i] then pixels[(by + math.floor(i / 16)) * W + bx + i % 16] = true end
+        if t.sandy[i] and not t.cover[i] then
+          pixels[(by + math.floor(i / 16)) * W + bx + i % 16] = true
+        end
       end
     end
   end
   if not pixel then return tiles, pixels end
+  -- A walkable tile used only once or twice on the map is not taken as floor: it
+  -- may be a thing standing on the ground (a pot, a door's awning, a pillar's
+  -- foot). A sand-coloured patch in one is ground all the same when
+  --   it runs on into sand-coloured ground across the tile's edge (the end of a
+  --   path, the next plank), or
+  --   it has water beside it, or past its outline, and the tile is next to water
+  --   (a plank of a jetty or a bridge), or
+  --   it has grass above it and does not run on into something solid (a flower's
+  --   centre, a sand patch in the grass; not the foot of a wall), or
+  --   it runs on into a patch of another such tile that is ground.
+  -- `isFloor`'s third result says a cell is water, its fourth that it is a doorway.
+  do
+    local D4 = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+    local rare, waters = {}, {}
+    for cell, mid in pairs(mids) do
+      if not floor[cell] and count[mid] < 3 and isFloor(cell % w, math.floor(cell / w), mid) then rare[cell] = true end
+    end
+    local function water(t, i)
+      local c = t.colour[i]
+      if not c or t.cover[i] then return false end
+      local wtr = waters[c]
+      if wtr == nil then
+        wtr = Core.isWaterColour(math.floor(c / 1024), math.floor(c / 32) % 32, c % 32) == true
+        waters[c] = wtr
+      end
+      return wtr
+    end
+    -- is the cell, or one of the eight round it, water?
+    local wet, doors = {}, {}
+    local function waterCell(cell)
+      local v = wet[cell]
+      if v == nil then
+        local _, _, wtr, door = isFloor(cell % w, math.floor(cell / w), mids[cell])
+        v = wtr == true; wet[cell] = v; doors[cell] = door == true
+      end
+      return v
+    end
+    local function walked(cell)
+      if floor[cell] or rare[cell] then return true end
+      if doors[cell] == nil then waterCell(cell) end
+      return doors[cell]
+    end
+    local function green(t, i)
+      return not t.cover[i] and not t.sandy[i] and isGround(t, i)
+    end
+    local function byWater(x, y)
+      for dy = -1, 1 do for dx = -1, 1 do
+        local xx, yy = x + dx, y + dy
+        if xx >= 0 and xx < w and yy >= 0 and yy < h and mids[yy * w + xx] and waterCell(yy * w + xx) then return true end
+      end end
+      return false
+    end
+    -- water at a pixel of the map
+    local function waterAt(gx, gy)
+      if gx < 0 or gy < 0 or gx >= W or gy >= h * 16 then return false end
+      local cell = math.floor(gy / 16) * w + math.floor(gx / 16)
+      if not mids[cell] then return false end
+      return water(infoOf(mids[cell]), (gy % 16) * 16 + gx % 16)
+    end
+    -- every patch, what anchors it, and which patches of other such tiles it runs on into
+    local patches, patchAt = {}, {}
+    for cell in pairs(rare) do
+      local t = infoOf(mids[cell])
+      local x, y = cell % w, math.floor(cell / w)
+      local seen = {}
+      local shore = byWater(x, y)
+      patchAt[cell] = {}
+      for i = 0, 255 do
+        if not seen[i] and t.sandy[i] and not t.cover[i] then
+          local part, q = { i }, 1
+          local p = { cell = cell, part = part, links = {} }
+          local grassy, solid = false, false
+          seen[i] = true
+          while q <= #part do
+            local j = part[q]; q = q + 1
+            local jx, jy = j % 16, math.floor(j / 16)
+            for _, d in ipairs(D4) do
+              local nx, ny = jx + d[1], jy + d[2]
+              if nx >= 0 and nx < 16 and ny >= 0 and ny < 16 then
+                local nj = ny * 16 + nx
+                if not seen[nj] and t.sandy[nj] and not t.cover[nj] then seen[nj] = true; part[#part + 1] = nj
+                elseif green(t, nj) then
+                  -- grass above it: it lies in the grass (the foot of a wall has the wall above)
+                  if d[2] == -1 then grassy = true end
+                elseif shore and not t.sandy[nj] then
+                  -- water right beside it, or one pixel on, past an outline
+                  if water(t, nj) or waterAt(x * 16 + nx + d[1], y * 16 + ny + d[2]) then p.ok = true end
+                end
+              else
+                local xx, yy = x + d[1], y + d[2]
+                local nc = yy * w + xx
+                if xx >= 0 and xx < w and yy >= 0 and yy < h and mids[nc] then
+                  local ni = (ny % 16) * 16 + nx % 16
+                  local nt = infoOf(mids[nc])
+                  if not nt.cover[ni] then
+                    if nt.sandy[ni] then
+                      if rare[nc] then p.links[#p.links + 1] = { nc, ni }
+                      elseif walked(nc) then p.ok = true
+                      else solid = true end
+                    elseif shore and (water(nt, ni) or waterAt(x * 16 + nx + d[1], y * 16 + ny + d[2])) then p.ok = true
+                    elseif d[2] == -1 and green(nt, ni) and floor[nc] then grassy = true end
+                  end
+                end
+              end
+            end
+          end
+          if grassy and not solid then p.ok = true end
+          patches[#patches + 1] = p
+          for _, j in ipairs(part) do patchAt[cell][j] = p end
+        end
+      end
+    end
+    -- a patch that runs on into an anchored one is ground too
+    local queue = {}
+    for _, p in ipairs(patches) do
+      local to = {}
+      for _, l in ipairs(p.links) do
+        local o = patchAt[l[1]] and patchAt[l[1]][l[2]]
+        if o then to[#to + 1] = o; o.back = o.back or {}; o.back[#o.back + 1] = p end
+      end
+      p.to = to
+      if p.ok then queue[#queue + 1] = p end
+    end
+    local n = 1
+    while n <= #queue do
+      local p = queue[n]; n = n + 1
+      for _, list in ipairs({ p.to, p.back or {} }) do
+        for _, o in ipairs(list) do
+          if not o.ok then o.ok = true; queue[#queue + 1] = o end
+        end
+      end
+    end
+    -- one more of the same thing: a patch in exactly the colours of an anchored
+    -- patch of the same size in the tile beside it (the last board of a jetty, where it meets the bank)
+    local function tint(p)
+      if not p.tint then
+        local t, set, list = infoOf(mids[p.cell]), {}, {}
+        for _, j in ipairs(p.part) do
+          local c = t.colour[j]
+          if not set[c] then set[c] = true; list[#list + 1] = c end
+        end
+        table.sort(list)
+        p.tint = table.concat(list, ",")
+      end
+      return p.tint
+    end
+    local byCell = {}
+    for _, p in ipairs(patches) do
+      byCell[p.cell] = byCell[p.cell] or {}
+      table.insert(byCell[p.cell], p)
+    end
+    local again = true
+    while again do
+      again = false
+      for _, p in ipairs(patches) do
+        if not p.ok and #p.part >= 24 then
+          local x, y = p.cell % w, math.floor(p.cell / w)
+          for _, d in ipairs(D4) do
+            local xx, yy = x + d[1], y + d[2]
+            local near = xx >= 0 and xx < w and yy >= 0 and yy < h and byCell[yy * w + xx]
+            for _, o in ipairs(near or {}) do
+              if o.ok and #o.part == #p.part and tint(o) == tint(p) then p.ok = true; again = true; break end
+            end
+            if p.ok then break end
+          end
+        end
+      end
+    end
+    for _, p in ipairs(patches) do
+      if p.ok then
+        local x, y = p.cell % w, math.floor(p.cell / w)
+        for _, j in ipairs(p.part) do
+          local k = (y * 16 + math.floor(j / 16)) * W + x * 16 + j % 16
+          pixels[k] = true; seeds[k] = true
+        end
+      end
+    end
+  end
   -- next to the floor
   -- (cells up to RINGS away, so ground that runs on past the first ring of
   -- rock or shore -- a strip of beach beside a big rock -- is reached too)
@@ -416,7 +662,12 @@ function Core.recolour(season, r, g, b)
   local look = Core.LOOKS[season]
   if not look then return nil end
   local fr, fg, fb = r / 31, g / 31, b / 31
-  if not Core.isGreen(fr, fg, fb) then return nil end
+  if not Core.isGreen(fr, fg, fb) then
+    local k = look.snow and Core.rockSnow(r, g, b)
+    if not k or Core.isSandColour(r, g, b) then return nil end
+    local nr, ng, nb = Core.snowOver(fr, fg, fb, k)
+    return math.floor(clamp(nr) * 31 + 0.5), math.floor(clamp(ng) * 31 + 0.5), math.floor(clamp(nb) * 31 + 0.5)
+  end
   local h, s, v = hsv(fr, fg, fb)
   local lr, lg, lb = rgb(look.leaves(h, s, v))
   local gr, gg, gb = rgb(look.grass(h, s, v))

@@ -245,6 +245,25 @@ function MapsWorkspace.draw(S, x, y, w, h, App)
       S.mapBorderEditor and "Back to map" or "Border",{kind="ghost",enabled=S.project~=nil}) then
     S.mapBorderEditor=not S.mapBorderEditor;S.g3MapId=selected;S.g3MapMode="border";S.g3Tool="Paint"
   end
+  -- Another layout the game swaps onto this map (Route 130's Mirage Island):
+  -- opens it in the Terrain painter (Gen3AltLayouts).
+  if Generation.isGen3(S) and S.project and selected then
+    local Alt=require("Gen3AltLayouts")
+    local alts=Alt.forMap(S,selected)
+    local function openAlt(id)
+      S.mapBorderEditor=true;S.g3MapId=id;S.g3MapMode="terrain";S.g3Tool="Paint"
+      S.status="Paint tiles here; they show when the game swaps this layout in. Back to map returns."
+    end
+    if alts[1] and Kit.button(x+770*s,actionY,150*s,28*s,#alts==1 and alts[1].short or "Other layouts",{kind="accent",
+        tooltip="Edit "..(#alts==1 and alts[1].label or "the other layouts the game swaps onto this map")}) then
+      if #alts==1 then openAlt(alts[1].id)
+      else
+        local ids,labels={},{}
+        for _,alt in ipairs(alts) do ids[#ids+1]=alt.id;labels[alt.id]=alt.label end
+        require("ChoicePicker").open(S,{ids=ids,labels=labels,title="OTHER LAYOUTS",onPick=openAlt})
+      end
+    end
+  end
   -- A FireRed map's layout under a new name, without its events or story
   -- (used by GAME PATCHES > Clean Project, handy in any Gen 3 mod).
   if Generation.isGen3(S) and Kit.button(x+614*s,actionY,150*s,28*s,"Import template map",{kind="ghost",

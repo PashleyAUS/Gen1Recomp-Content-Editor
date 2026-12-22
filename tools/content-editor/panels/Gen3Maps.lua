@@ -285,6 +285,17 @@ function Panel.draw(S,x,y,w,h,App)
   if Kit.button(x+320*s,y,140*s,28*s,"Create / resize",{kind=S.g3MapMode=="layout" and "primary" or "ghost"}) then S.g3MapMode="layout" end
   if Kit.button(x+470*s,y,100*s,28*s,"Border",{kind=S.g3MapMode=="border" and "primary" or "ghost"}) then S.g3MapMode="border";S.g3Tool="Paint" end
   y,h=y+40*s,h-40*s
+  -- Another layout of a map (Mirage Island) is terrain only.
+  local Alt=require("Gen3AltLayouts")
+  local altHost=Alt.parse(S.g3MapId)
+  if altHost then
+    if S.g3MapMode~=nil and S.g3MapMode~="terrain" then
+      S.g3MapMode="terrain"
+      S.status="This layout has terrain only. Its events, size and border are "..require("Gen3Labels").map(altHost).."'s."
+    end
+    local tool=S.g3Tool
+    if tool=="Object" or tool=="Warp" or tool=="Sign" or tool=="Trigger" then S.g3Tool="Paint" end
+  end
   if S.g3MapMode=="records" then return require("Gen3Records").draw(S,x,y,w,h,App) end
   if not S.project then Kit.caption(x,y,"Create or open a mod first"); return end
   local maps={};for id,def in pairs(S.data and S.data.maps or {}) do maps[id]=def end
@@ -292,12 +303,13 @@ function Panel.draw(S,x,y,w,h,App)
   -- Include their project records so every editor path has a map definition.
   for id,def in pairs(S.project.maps or {}) do maps[id]=def end
   for id,def in pairs((S.project.gen3 or {}).maps or {}) do if not maps[id] then maps[id]=def end end
+  for _,alt in ipairs(Alt.all(S)) do if not maps[alt.id] then maps[alt.id]={name=alt.label} end end
   local ids=RegList.sortedKeys(maps)
   S.g3MapId=S.g3MapId or ids[1]
   local fx,fw=RegList.drawList(S,App,x,y,w,h,require("Generation").label(S).." maps",ids,
     {selKey="g3MapId",queryKey="g3MapQuery",offsetKey="g3MapOffset",listW=210*s,
       searchPh="search... (@region)",
-      label=function(id) local map=(S.project.maps or {})[id];return map and (map.name or map.label) or id end,
+      label=function(id) local map=(S.project.maps or {})[id];return map and (map.name or map.label) or Alt.label(S,id) or id end,
       -- regions you defined: a colour mark per map, and "@name" in the search
       marker=function(id) local c=Regions.colorOf(S.project,id);if not c then return nil end;local r,g,b=Regions.rgb(c);return {r,g,b} end,
       filter=function(id,q)
@@ -368,7 +380,8 @@ function Panel.draw(S,x,y,w,h,App)
   if around then
     Kit.caption(fx,y,S.g3MapId.."  outside the map  ("..layout.width.." x "..layout.height..", margin "..Void.margin(S.project,S.g3MapId)..")  zoom "..math.floor((S.g3Zoom or 2)*100+0.5).."%")
   else
-    Kit.caption(fx,y,S.g3MapId .. (borderMode and " border  " or "  ") .. layout.width .. " x " .. layout.height)
+    Kit.caption(fx,y,(Alt.label(S,S.g3MapId) or S.g3MapId) .. (borderMode and " border  " or "  ") .. layout.width .. " x " .. layout.height
+      .. (altHost and "   what you paint here shows when the game swaps this layout in" or ""))
   end
   local row=y+25*s
   -- Map (Around the map only): click a connected map to edit it instead.
@@ -395,10 +408,10 @@ function Panel.draw(S,x,y,w,h,App)
     end
   end
   row=row+34*s
-  for i,tool in ipairs(borderMode and {} or {"Object","Warp","Sign","Trigger"}) do
+  for i,tool in ipairs((borderMode or altHost) and {} or {"Object","Warp","Sign","Trigger"}) do
     if Kit.button(fx+(i-1)*75*s,row,70*s,25*s,tool,{kind=S.g3Tool==tool and "primary" or "ghost"}) then S.g3Tool=tool end
   end
-  if not borderMode then
+  if not borderMode and not altHost then
     local CameraLock=require("CameraLock")
     local locked=CameraLock.enabled(S.project,S.g3MapId)
     if Kit.button(fx+310*s,row,160*s,25*s,locked and "Camera: locked" or "Camera: follows",{kind=locked and "primary" or "ghost",font="micro",
@@ -562,7 +575,8 @@ function Panel.draw(S,x,y,w,h,App)
       end
     end
   end
-  local def=maps[S.g3MapId] or {};local patch=((S.project.gen3 or {}).maps or {})[S.g3MapId] or {}
+  -- (another layout shows its map's events, for reference)
+  local def=maps[altHost or S.g3MapId] or {};local patch=((S.project.gen3 or {}).maps or {})[altHost or S.g3MapId] or {}
   for _,group in ipairs(borderMode and {} or {{"objects","O"},{"warps","W"},{"bgEvents","S"},{"coordEvents","T"}}) do
     local base=def[group[1]]
     if group[1]=="bgEvents" then base=base or def.signs end

@@ -807,25 +807,36 @@ return function(data, encode)
           return seCore.isSandColour(r5,g5,b5),top,r5*1024+g5*32+b5
         end
       end
-      local tiles,pixels=seCore.floorMask(w,h,function(x,y)
+      local function cellMid(x,y)
         local i,p,lx,ly=at(x,y)
         if not i then return nil end
         local ok,mid=pcall(p.L.midAt,p.L,lx,ly)
         return ok and mid and (mid+(i-1)*BIG) or nil
-      end,function(x,y,cm)
+      end
+      local function cellKind(x,y,cm)
         local i,p,lx,ly=at(x,y)
         if not i then return false end
         if p.beh and sand[p.beh[cm%BIG]] then return true,true end
         local ok,coll=pcall(p.L.collAt,p.L,lx,ly)
-        return ok and tonumber(coll)==0
-      end,pixel,function(cm)
+        coll=ok and tonumber(coll)
+        -- walkable, sand, water, doorway (the last two tell a jetty from the foot of a wall)
+        return coll==0,false,coll==0x29,(coll==0x71 or coll==0x72)
+      end
+      local tiles,pixels=seCore.floorMask(w,h,cellMid,cellKind,pixel,function(cm)
         return parts[math.floor(cm/BIG)+1].count[cm%BIG]
       end)
+      -- strong-coloured cliffs (Mt. Chimney, Fallarbor): marked in the mask's green channel
+      local cliffs=seCore.cliffCells and seCore.cliffCells(w,h,cellMid,cellKind,pixel) or {}
       local S=(pixel and next(pixels)) and 16 or 1 -- per pixel only when something needs it
       local data=love.image.newImageData(w*S,h*S)
       local block=love.image.newImageData(S,S)
       block:mapPixel(function() return 1,1,1,1 end)
       local any=false
+      if next(cliffs) then
+        local rock=love.image.newImageData(S,S)
+        rock:mapPixel(function() return 0,1,0,1 end)
+        for c in pairs(cliffs) do data:paste(rock,(c%w)*S,math.floor(c/w)*S,0,0,S,S) any=true end
+      end
       for c in pairs(tiles) do data:paste(block,(c%w)*S,math.floor(c/w)*S,0,0,S,S) any=true end
       for k in pairs(pixels) do data:setPixel(k%(w*16),math.floor(k/(w*16)),1,1,1,1) any=true end
       if not any then keep() return nil,0,0 end
@@ -857,7 +868,14 @@ return function(data, encode)
             else
               -- ground: dusted with snow
               ar,ag,ab=seCore.dust(r,g,b)
-              if ar then data:setPixel(r+g*32,b,ar,ag,ab,0.3);any=true end
+              -- 0.3 = ground only; 0.32..0.48 = ground that is also rock: off the floor it takes rock snow
+              local rk=ar and seCore.rockSnow and seCore.rockSnow(r,g,b)
+              if ar then data:setPixel(r+g*32,b,ar,ag,ab,rk and (0.32+0.16*rk) or 0.3);any=true
+              else
+                -- 0.12..0.28 = strong-coloured rock: snowed only on the mask's cliff cells
+                local ck=seCore.cliffSnow and seCore.cliffSnow(r,g,b)
+                if ck then data:setPixel(r+g*32,b,r/31,g/31,b/31,0.12+0.16*ck);any=true end
+              end
             end
           else
             local nr,ng,nb=seCore.recolour(key,r,g,b)
@@ -987,7 +1005,7 @@ return function(data, encode)
             sandy[i]=seCore.isSandColour(r5,g5,b5)
             cover[i]=a>=0.5
           end end
-          -- a walkway's planks get no snow, so no prints either
+          -- (planks used to be left bare; they snow over now, so this finds nothing)
           local board=seCore.boards and seCore.boards(sandy,cover) or {}
           local n=0
           for i=0,255 do if snowy[i] and not board[i] then n=n+1 end end

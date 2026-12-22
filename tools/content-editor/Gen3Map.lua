@@ -42,6 +42,13 @@ function M.layout(data, id, project)
   end
   data._gen3Layouts = data._gen3Layouts or {}
   if data._gen3Layouts[id] then return data._gen3Layouts[id] end
+  -- Another layout of a game map ("<map>__ALT<n>": Route 130's Mirage Island).
+  local Alt = require("Gen3AltLayouts")
+  if Alt.parse(id) then
+    local alt = Alt.layout(data, id)
+    if not alt then return nil, "The game has no such layout for this map" end
+    return alt
+  end
   local info = ((data.gen3Native or {}).layouts or {})[id]
   if not info or not data._gen3Read then return nil, "No native layout for " .. tostring(id) end
   local blob = data._gen3Read(ROOT .. (info.file or "layouts/" .. id .. ".mid"))
@@ -219,6 +226,8 @@ function M.emit(project, encode, out)
   for id in pairs(project.gen3Borders or {}) do terrain[id]=terrain[id] or {} end
   if not next(terrain) then return end
   out[#out+1] = "  local terrain = " .. encode(terrain)
+  -- Other layouts of a map (Gen3AltLayouts): their cells go on when the game swaps one in.
+  out[#out+1] = "  local altLayouts = " .. encode(require("Gen3AltLayouts").edited(project))
   out[#out+1] = "  local mapLayouts = " .. encode(project.gen3MapLayouts or {})
   out[#out+1] = "  local borders = " .. encode(project.gen3Borders or {})
   out[#out+1] = [[  mod.events:on("game.ready", function(ctx)
@@ -284,6 +293,7 @@ function M.emit(project, encode, out)
       end
     end
   end)]]
+  out[#out+1] = require("Gen3AltLayouts").RUNTIME
 end
 
 return M
