@@ -181,7 +181,24 @@ function M.draw(S,x,y,w,h,App)
   if K.button(bx+198*s,y-6*s,96*s,32*s,"Paste Page",{enabled=S._g3CopiedEventPage~=nil and eventScriptKey~=nil}) then saveScript(S,eventScriptKey,S._g3CopiedEventPage,App) end
   if K.button(bx+302*s,y-6*s,96*s,32*s,"Clear Page",{enabled=rows~=nil}) then saveScript(S,eventScriptKey,{{op="end"}},App) end
   y=y+42*s
-  K.button(x,y,44*s,25*s,"1",{kind="accent"});y=y+32*s
+  K.button(x,y,44*s,25*s,"1",{kind="accent"})
+  -- A map with another layout the game swaps in (Route 130's Mirage Island):
+  -- the event can belong to that layout, and is then only there with it.
+  if target.kind=="objects" or target.kind=="signs" or target.kind=="coordEvents" then
+    local Alt=require("Gen3AltLayouts")
+    local alts=Alt.forMap(S,target.mapId)
+    if alts[1] then
+      local ids,labels={"always"},{always="Shows: always"}
+      for _,alt in ipairs(alts) do ids[#ids+1]=tostring(alt.n);labels[tostring(alt.n)]="Shows: only with "..alt.short end
+      local now=Alt.eventAlt(S,target.mapId,event)
+      choice(S,x+56*s,y-2*s,284*s,now and tostring(now) or "always",ids,labels,"WHEN IS IT ON THE MAP",function(id)
+        local n=tonumber(id)
+        mutateEvent(S,target,App,"altLayout",n);event.altLayout=n
+        S.status=n and "It is on the map only while that layout is there." or "It is always on the map."
+      end)
+    end
+  end
+  y=y+32*s
   local left=340*s;local gap=14*s;local rx=x+left+gap;local rw=w-left-gap
   -- Characters get one more setting here: Notices the player (Gen3Spot).
   local conditionH=(target.kind=="objects" and 204 or 165)*s;local cy=box(x,y,left,conditionH,"Conditions")

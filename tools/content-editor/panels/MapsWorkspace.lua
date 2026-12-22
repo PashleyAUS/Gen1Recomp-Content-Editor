@@ -254,14 +254,25 @@ function MapsWorkspace.draw(S, x, y, w, h, App)
       S.mapBorderEditor=true;S.g3MapId=id;S.g3MapMode="terrain";S.g3Tool="Paint"
       S.status="Paint tiles here; they show when the game swaps this layout in. Back to map returns."
     end
-    if alts[1] and Kit.button(x+770*s,actionY,150*s,28*s,#alts==1 and alts[1].short or "Other layouts",{kind="accent",
-        tooltip="Edit "..(#alts==1 and alts[1].label or "the other layouts the game swaps onto this map")}) then
-      if #alts==1 then openAlt(alts[1].id)
-      else
-        local ids,labels={},{}
-        for _,alt in ipairs(alts) do ids[#ids+1]=alt.id;labels[alt.id]=alt.label end
-        require("ChoicePicker").open(S,{ids=ids,labels=labels,title="OTHER LAYOUTS",onPick=openAlt})
+    local shownNow=Alt.shown(S,selected)
+    if alts[1] and Kit.button(x+770*s,actionY,150*s,28*s,#alts==1 and alts[1].short or "Other layouts",{kind=shownNow and "primary" or "accent",
+        tooltip="Paint "..(#alts==1 and alts[1].label or "the other layouts the game swaps onto this map")..", or show it over the map to place its own events"}) then
+      local ids,labels,acts={},{},{}
+      for _,alt in ipairs(alts) do
+        local paint,show="paint:"..alt.id,"show:"..alt.id
+        ids[#ids+1]=paint;labels[paint]=alt.short..": paint its tiles";acts[paint]=function() openAlt(alt.id) end
+        if shownNow==alt.n then
+          ids[#ids+1]=show;labels[show]=alt.short..": stop showing it on the map"
+          acts[show]=function() Alt.show(S,selected,nil);S.status="Showing "..tostring(selected).." as it normally is." end
+        else
+          ids[#ids+1]=show;labels[show]=alt.short..": show it on the map (place its events)"
+          acts[show]=function()
+            Alt.show(S,selected,alt.n);S.mapBorderEditor=false
+            S.status=alt.short.." is shown. Events you place now are only there with it; Edit Event > Shows changes that."
+          end
+        end
       end
+      require("ChoicePicker").open(S,{ids=ids,labels=labels,title=#alts==1 and alts[1].short:upper() or "OTHER LAYOUTS",onPick=function(id) if acts[id] then acts[id]() end end})
     end
   end
   -- A FireRed map's layout under a new name, without its events or story

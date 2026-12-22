@@ -163,6 +163,8 @@ function M.compile(S)
   -- Characters that walk up to the player on chosen tiles: their walks follow
   -- the map as it is now.
   pcall(function() require("Gen3Spot").refreshAll(S) end)
+  -- Events that belong to another layout of their map (Gen3AltLayouts).
+  pcall(function() require("Gen3AltLayouts").clean(S) end)
   for _,source in pairs(p.layeredMaps or {}) do require("Gen3Bridges").validate(source) end
   p.gen3=p.gen3 or {};p.gen3.maps=p.gen3.maps or {}
   p.gen3Exact=p.gen3Exact or {};p.gen3Exact.maps=p.gen3Exact.maps or {}

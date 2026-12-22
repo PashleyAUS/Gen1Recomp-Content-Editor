@@ -228,6 +228,8 @@ function M.emit(project, encode, out)
   out[#out+1] = "  local terrain = " .. encode(terrain)
   -- Other layouts of a map (Gen3AltLayouts): their cells go on when the game swaps one in.
   out[#out+1] = "  local altLayouts = " .. encode(require("Gen3AltLayouts").edited(project))
+  -- ...and the events that are only there with one of them.
+  out[#out+1] = "  local altEvents = " .. encode(require("Gen3AltLayouts").events(project))
   out[#out+1] = "  local mapLayouts = " .. encode(project.gen3MapLayouts or {})
   out[#out+1] = "  local borders = " .. encode(project.gen3Borders or {})
   out[#out+1] = [[  mod.events:on("game.ready", function(ctx)
