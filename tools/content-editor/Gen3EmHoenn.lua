@@ -9,6 +9,10 @@
 -- or sign, or failing that to the nearest free tile. Those moves are saved as
 -- the map's own event lists, like any other edit in the editor.
 --
+-- The Battle Tower's island is the one place rebuilt whole (M.REBUILT): Emerald
+-- made its Battle Frontier there, on the same map number, so the game's own
+-- ferry lands on it. Every Frontier map comes along as a new map.
+--
 -- The mod carries names only. The layouts and tiles are read from an Emerald
 -- import: the editor's here, the player's in the game (Gen3EmLinkRuntime,
 -- which a Ruby / Sapphire game uses with host = "rse"). Without one the mod
@@ -69,6 +73,56 @@ M.TENT_TOWNS = { "SLATEPORT_CITY", "VERDANTURF_TOWN", "FALLARBOR_TOWN" }
 local TENT_TOWN = {}
 for town, lobby in pairs(M.TENTS) do TENT_TOWN[lobby] = town end
 function M.tentOn(project, town) return ((project or {}).gen3EmHoennTents or {})[town] == true end
+-- The Battle Frontier. Emerald built it on the Battle Tower's island and kept
+-- the island's map number (pokeemerald MAP_BATTLE_FRONTIER_OUTSIDE_WEST is
+-- pokeruby's MAP_BATTLE_TOWER_OUTSIDE, group 26 map 4), which the ferry's
+-- scripts warp to. So the game's map is rebuilt as the west half of Emerald's
+-- Frontier: Emerald's doors, signs and everyday people replace its own, and
+-- the ferry (the lady and the ship, with the game's own scripts) moves to
+-- Emerald's dock. Every other Frontier map is added as a new map.
+--   keep:   the game's people that stay { its local id = Emerald's, whose place it takes }
+--   arrive: where the game's scripts land the player there, and Emerald's spot
+--   fly:    the Emerald map Fly lands on (its spot is read from the import)
+--   music:  the game's maps whose song Frontier places play, outdoors and in
+--   tower:  Emerald's Battle Tower lobby and the game's own, which stays
+--           behind the tower's door unless Emerald's is chosen (M.setEmTower)
+M.REBUILT = {
+  BATTLE_TOWER_OUTSIDE = { em = "BATTLE_FRONTIER_OUTSIDE_WEST", keep = { [4] = 2, [5] = 3 },
+    arrive = { group = 26, num = 4, from = { 19, 23 }, to = { 19, 67 } },
+    fly = "BATTLE_FRONTIER_OUTSIDE_EAST",
+    music = { outdoor = "BATTLE_TOWER_OUTSIDE", indoor = "BATTLE_TOWER_LOBBY" },
+    tower = { em = "BATTLE_FRONTIER_BATTLE_TOWER_LOBBY", own = "BATTLE_TOWER_LOBBY" } },
+}
+-- Every map of these is added when the Frontier is on, reached by a door or not
+M.FRONTIER = { "^BATTLE_FRONTIER_", "^ARTISAN_CAVE_" }
+local REBUILT_HOST = {}
+for host, re in pairs(M.REBUILT) do REBUILT_HOST[re.em] = host end
+local function frontierName(name)
+  for _, pattern in ipairs(M.FRONTIER) do if name:match(pattern) then return true end end
+  return false
+end
+--- GAME PATCHES > Emerald's Hoenn > Battle Frontier: on unless turned off
+-- (off: the Battle Tower's island stays the game's own).
+function M.frontierOn(project) return (project or {}).gen3EmHoennFrontier ~= false end
+--- ... > Emerald's Battle Tower: Emerald's lobby behind the tower's door,
+-- instead of the game's own Battle Tower.
+function M.emTowerOn(project) return (project or {}).gen3EmHoennTower == true end
+--- ... > Battle Frontier challenges: on the Frontier's indoor maps the game
+-- runs Emerald's own scripts (Gen3EmLinkRuntime, cfg.scope), so the
+-- facilities take challenges. On unless turned off (off: everyday people only).
+function M.challengesOn(project) return (project or {}).gen3EmHoennChallenges ~= false end
+function M.setChallenges(S, on)
+  local p = S.project
+  if M.challengesOn(p) == (on == true) then return false end
+  if on then p.gen3EmHoennChallenges = nil else p.gen3EmHoennChallenges = false end
+  return true
+end
+--- The maps that run Emerald's scripts: the Frontier's buildings and rooms.
+-- (not the Pokemon Center's upstairs: its link rooms are not in this game)
+function M.scoped(name)
+  return type(name) == "string" and name:match("^BATTLE_FRONTIER_") ~= nil and not name:match("OUTSIDE")
+    and not name:match("POKEMON_CENTER_2F$")
+end
 local HOST_NAME = {}
 for host, em in pairs(M.ALIASES) do HOST_NAME[em] = host end
 --- A map's name in Emerald, and an Emerald map's name in this game
@@ -99,8 +153,10 @@ function M.maps(S)
   local p = S.project or {}
   for id in pairs(require("Generation").dataMaps(S) or {}) do
     local name = M.nameOf(id)
-    if name and M.wanted(name) and not M.DIFFERENT[name] and layouts["EM_" .. M.emName(name)] and not (p.gen3EmHoennNew or {})[id] then
-      out[#out + 1] = { id = id, eid = "EM_" .. M.emName(name), name = name }
+    local re = name and M.frontierOn(p) and M.REBUILT[name] or nil
+    local em = name and (re and re.em or M.emName(name))
+    if name and M.wanted(name) and not M.DIFFERENT[name] and layouts["EM_" .. em] and not (p.gen3EmHoennNew or {})[id] then
+      out[#out + 1] = { id = id, eid = "EM_" .. em, name = name, rebuilt = re }
     end
   end
   table.sort(out, function(a, b) return a.id < b.id end)
@@ -400,7 +456,10 @@ function M.emeraldOnly(S, name)
   if type(name) ~= "string" then return false end
   local layouts = (Em().manifest() or {}).layouts or {}
   if not layouts["EM_" .. name] or HOST_NAME[name] then return false end
-  for _, pattern in ipairs(M.NOT_PLACES) do if name:match(pattern) then return false end end
+  -- the Battle Frontier: all of it or none; its west half is the game's own map
+  local frontier = frontierName(name)
+  if frontier and (not M.frontierOn(S.project) or REBUILT_HOST[name]) then return false end
+  for _, pattern in ipairs(M.NOT_PLACES) do if not frontier and name:match(pattern) then return false end end
   -- a Battle Tent: only where the editor's user chose it over the contest hall
   if TENT_TOWN[name] and not M.tentOn(S.project, TENT_TOWN[name]) then return false end
   if M.DIFFERENT[name] then return true end
@@ -424,7 +483,7 @@ end
 
 -- A song for an Emerald-only place: Emerald's own if this game has it too (the
 -- two number their songs alike), else what this game plays on that kind of map.
-local function musicFor(S, header)
+local function musicFor(S, header, name)
   local data = require("Generation").dataMaps(S) or {}
   local has, byType = {}, {}
   for _, def in pairs(data) do
@@ -436,6 +495,14 @@ local function musicFor(S, header)
     end
   end
   if header.music and has[header.music] then return header.music end
+  -- a Battle Frontier place (its songs are Emerald's alone): the song of the
+  -- game's own Battle Tower, outside or in
+  if name and name:match("^BATTLE_FRONTIER_") then
+    for _, re in pairs(M.REBUILT) do
+      local own = re.music and data[M.prefix(S) .. (name:match("OUTSIDE") and re.music.outdoor or re.music.indoor)]
+      if own and own.music then return own.music end
+    end
+  end
   local best, n
   for song, count in pairs(byType[tostring(header.mapType)] or {}) do
     if not n or count > n or (count == n and song < best) then best, n = song, count end
@@ -523,12 +590,82 @@ end
 -- before (or as you edited it since), else the game's (the edit is dropped).
 local function restore(patch, rec, game)
   for kind in pairs(rec.kinds or {}) do
-    if patch[kind] and editedSince(patch[kind], rec, kind, (game or {})[kind]) then
+    -- (a rebuilt map's lists are for Emerald's ground: they go back whole)
+    if not rec.rebuilt and patch[kind] and editedSince(patch[kind], rec, kind, (game or {})[kind]) then
       patch[kind] = asYours(patch[kind])
     else
       patch[kind] = rec.own and rec.own[kind] or nil
     end
   end
+  if rec.conn then patch.connections = rec.ownConn or nil end
+end
+
+-- Where the game's scripts land the player on a rebuilt map (the harbors'
+-- ferry scripts warp to the Battle Tower's dock): Emerald's spot instead. The
+-- scripts become scripts of the project's with that one step changed
+-- (project.gen3EmHoennScripts remembers which, for M.unland).
+local WARP_OPS = { warp = true, warpsilent = true, warpdoor = true, warpteleport = true }
+local function land(S, re, report)
+  local p, a = S.project, re.arrive
+  local ok, catalog = pcall(function() return require("Gen3").catalog(S.data, "map_scripts") end)
+  if not (a and ok and type(catalog) == "table") then return 0 end
+  p.gen3 = p.gen3 or {}
+  local own = p.gen3.map_scripts or {}
+  local keys, n = {}, 0
+  for key in pairs(catalog) do keys[#keys + 1] = key end
+  for key in pairs(own) do if catalog[key] == nil then keys[#keys + 1] = key end end
+  table.sort(keys, function(x, y) return tostring(x) < tostring(y) end)
+  for _, key in ipairs(keys) do
+    local steps = own[key] or catalog[key]
+    local hits
+    for i, step in ipairs(type(steps) == "table" and steps or {}) do
+      if type(step) == "table" and WARP_OPS[step.op] and tonumber(step[1]) == a.group and tonumber(step[2]) == a.num
+          and tonumber(step[4]) == a.from[1] and tonumber(step[5]) == a.from[2] then
+        hits = hits or {}
+        hits[#hits + 1] = i
+      end
+    end
+    if hits then
+      local made = own[key] == nil
+      local list = made and copy(steps) or steps
+      for _, i in ipairs(hits) do list[i][4], list[i][5] = a.to[1], a.to[2] end
+      p.gen3.map_scripts = p.gen3.map_scripts or own
+      p.gen3.map_scripts[key] = list
+      own = p.gen3.map_scripts
+      p.gen3EmHoennScripts = p.gen3EmHoennScripts or {}
+      p.gen3EmHoennScripts[key] = { rows = hits, from = { a.from[1], a.from[2] }, to = { a.to[1], a.to[2] }, made = made }
+      n = n + #hits
+      report[#report + 1] = ("script %s: lands at %d,%d now (was %d,%d)"):format(tostring(key), a.to[1], a.to[2], a.from[1], a.from[2])
+    end
+  end
+  return n
+end
+
+--- Put those landing spots back (a script only this changed is the game's own again).
+function M.unland(S)
+  local p = S.project
+  local own = (p.gen3 or {}).map_scripts
+  local catalog
+  for key, rec in pairs(p.gen3EmHoennScripts or {}) do
+    local list = own and own[key]
+    if type(list) == "table" then
+      for _, i in ipairs(rec.rows or {}) do
+        local step = list[i]
+        if type(step) == "table" and tonumber(step[4]) == rec.to[1] and tonumber(step[5]) == rec.to[2] then
+          step[4], step[5] = rec.from[1], rec.from[2]
+        end
+      end
+      if rec.made then
+        if catalog == nil then
+          local ok, value = pcall(function() return require("Gen3").catalog(S.data, "map_scripts") end)
+          catalog = ok and type(value) == "table" and value or false
+        end
+        if catalog and catalog[key] and sum(list) == sum(catalog[key]) then own[key] = nil end
+      end
+    end
+  end
+  if own and next(own) == nil and next(p.gen3EmHoennScripts or {}) ~= nil then p.gen3.map_scripts = nil end
+  p.gen3EmHoennScripts = nil
 end
 
 --- Swap the maps (the switch going on, or again after an update: maps already
@@ -560,8 +697,21 @@ function M.apply(S)
     end
     p.gen3EmHoennMaps[id] = nil
   end
-  -- the Emerald-only places added before are made again below
+  -- what the last swap did that this one does not: maps no longer swapped (the
+  -- Battle Frontier turned off), doors of the game's own maps that led onto a
+  -- rebuilt one, and the scripts' landing spots. Done again below where due.
+  local listed, gone = {}, {}
+  for _, m in ipairs(maps) do listed[m.id] = true end
+  for id, rec in pairs(p.gen3EmHoennMaps) do
+    if rec.link or not listed[id] then gone[#gone + 1] = id end
+  end
+  for _, id in ipairs(gone) do undo(id, p.gen3EmHoennMaps[id]) end
+  M.unland(S)
+  p.gen3EmHoennFly = nil
+  -- the Emerald-only places added before are made again below, and with them
+  -- the steps of their signs and people
   M.removeNew(p)
+  p.gen3EmSigns, p.gen3EmTalk = nil, nil
   local extraMemo = {}
   local function extra(name)
     if name == nil then return false end
@@ -569,6 +719,7 @@ function M.apply(S)
     return extraMemo[name]
   end
   local doorOf, swappedNames = {}, {} -- per Emerald map name: Emerald's door number -> the map's
+  local rebuilds, rebuiltId = {}, {} -- the maps rebuilt whole (M.REBUILT); Emerald's name -> the map
   for _, m in ipairs(maps) do
     local id, done = m.id, p.gen3EmHoennMaps[m.id]
     local spec = p.gen3MapLayouts[id]
@@ -590,10 +741,24 @@ function M.apply(S)
     end
     local function rowsOf(kind) return base[kind] end
     local own = theirs and require("Gen3Map").layout(S.data, id, nil) or nil
-    local why = theirs and M.compatible(S, m.name, data[id], own, theirs, rowsOf("warps"), warps[m.eid], extra) or nil
+    local re = m.rebuilt
+    local why = theirs and not re and M.compatible(S, m.name, data[id], own, theirs, rowsOf("warps"), warps[m.eid], extra) or nil
     if edited or not theirs then
       skipped = skipped + 1
       report[#report + 1] = m.name .. ": left alone (" .. (edited and "you have edited it" or "missing from the Emerald import") .. ")"
+    elseif re then
+      -- rebuilt whole on Emerald's map: its lists are made below, once the
+      -- places its doors lead to are known. Its doors keep Emerald's numbers.
+      local info = layouts[m.eid]
+      p.gen3MapLayouts[id] = { source = Em().mapSource(m.eid), width = info.width, height = info.height, blank = false, emHoenn = true }
+      local same = {}
+      for j in ipairs(warps[m.eid] or {}) do same[j] = j end
+      doorOf[M.nameOf(m.eid)] = same
+      swappedNames[M.nameOf(m.eid)] = id
+      rebuiltId[M.nameOf(m.eid)] = id
+      rebuilds[#rebuilds + 1] = { id = id, eid = m.eid, name = m.name, re = re, done = done, patch = patch,
+        base = base, yours = yours, settled = settled, theirs = theirs }
+      swapped = swapped + 1
     elseif why then
       undo(id, done)
       kept = kept + 1
@@ -633,10 +798,24 @@ function M.apply(S)
   local function reach(name)
     if name and extra(name) and not found[name] then found[name] = true; queue[#queue + 1] = name end
   end
+  local connections = luaFile("data/generated/gba/connections.lua") or {}
   for name in pairs(swappedNames) do
     for _, w in ipairs(warps["EM_" .. name] or {}) do reach(M.nameOf(w.destMap)) end
   end
-  local connections = luaFile("data/generated/gba/connections.lua") or {}
+  -- the Battle Frontier whole (its rooms are reached by Emerald's scripts, not
+  -- doors), once its island is this game's
+  if #rebuilds > 0 then
+    for name in pairs(rebuiltId) do
+      for _, c in ipairs(connections["EM_" .. name] or {}) do reach(M.nameOf(c.map)) end
+    end
+    local names = {}
+    for eid in pairs(layouts) do
+      local name = M.nameOf(eid)
+      if name and frontierName(name) then names[#names + 1] = name end
+    end
+    table.sort(names)
+    for _, name in ipairs(names) do reach(name) end
+  end
   local n = 1
   while n <= #queue do
     local eid = "EM_" .. queue[n]; n = n + 1
@@ -645,6 +824,58 @@ function M.apply(S)
   end
   table.sort(queue)
   local added = 0
+  -- The game's own Battle Tower behind the Frontier's tower door (unless
+  -- Emerald's lobby was chosen): Emerald's lobby name -> { id, warp, from }
+  local ownTower, island, outside = {}, {}, {}
+  for _, r in ipairs(rebuilds) do
+    -- the island's outdoor maps, by Emerald's names: where a building's front door is
+    outside[M.nameOf(r.eid)] = true
+    for _, c in ipairs(connections[r.eid] or {}) do
+      if M.nameOf(c.map) then outside[M.nameOf(c.map)] = true end
+    end
+    local t = r.re.tower
+    local ownId = t and prefix .. t.own
+    if t and not M.emTowerOn(p) and data[ownId] and found[t.em] then
+      local back
+      for i, w in ipairs(data[ownId].warps or {}) do if not back and w.destMap == r.id then back = i end end
+      if back then ownTower[t.em] = { id = ownId, warp = back, host = r.id, name = t.own } end
+    end
+    -- its places are on the game's own Town Map where the island is (Emerald
+    -- kept the island's number there)
+    local n = (Em().header(r.eid) or {}).regionMapSectionId
+    local mine = (data[r.id] or {}).regionMapSectionId
+    if n ~= nil and (mine == nil or mine == n) then island[n] = true end
+  end
+  -- Emerald's door `w` (number `index`) of the map `from` (Emerald's name
+  -- `emFrom`, this game's id `fromId`) as this game's
+  local function door(w, from, fromId, index, emFrom)
+    local dest = M.nameOf(w.destMap)
+    local row = { x = w.x, y = w.y, destMap = w.destMap, destWarp = w.destWarp }
+    if w.elevation ~= nil then row.elevation = w.elevation end
+    local own = dest and outside[emFrom] and ownTower[dest]
+    if own then
+      row.destMap, row.destWarp = own.id, own.warp
+      own.from = own.from or { fromId, index }
+    elseif dest and found[dest] then
+      row.destMap = M.newId(S, dest)
+    elseif dest then
+      -- back into the game's own world: the door Emerald's door became
+      local hostId = rebuiltId[dest] or (prefix .. M.hostName(dest))
+      row.destMap = hostId
+      local to = (doorOf[dest] or {})[w.destWarp]
+      if to then row.destWarp = to
+      elseif data[hostId] then
+        row.destWarp = 1
+        report[#report + 1] = from .. ": CHECK door at " .. w.x .. "," .. w.y .. " leads to " .. M.hostName(dest) .. ", which kept the game's own map (its first door is used)"
+        check = check + 1
+      else
+        -- nowhere in this game (a link room): the door leads back to itself
+        row.destMap, row.destWarp = fromId, index
+        report[#report + 1] = from .. ": door at " .. w.x .. "," .. w.y .. " (to " .. dest .. ", not in this game) leads nowhere"
+      end
+    end
+    return row
+  end
   p.gen3Modes = p.gen3Modes or {}; p.gen3Modes.maps = p.gen3Modes.maps or {}
   p.gen3EmHoennNew = {}
   for _, name in ipairs(queue) do
@@ -658,31 +889,17 @@ function M.apply(S)
       if header[key] ~= nil then def[key] = header[key] end
     end
     -- the name shown on arrival: Emerald's, read from the import in the game
-    if header.regionMapSectionId ~= nil then def.regionMapSectionId = require("Gen3EmLinkRuntime").SECTION + header.regionMapSectionId end
-    def.music = musicFor(S, header)
-    for _, w in ipairs(warps[eid] or {}) do
-      local dest = M.nameOf(w.destMap)
-      local row = { x = w.x, y = w.y, destMap = w.destMap, destWarp = w.destWarp }
-      if dest and found[dest] then
-        row.destMap = M.newId(S, dest)
-      elseif dest then
-        -- back into the game's own world: the door Emerald's door became
-        local hostId = prefix .. M.hostName(dest)
-        row.destMap = hostId
-        local index = (doorOf[dest] or {})[w.destWarp]
-        if index then row.destWarp = index
-        elseif data[hostId] then
-          row.destWarp = 1
-          report[#report + 1] = name .. ": CHECK door at " .. w.x .. "," .. w.y .. " leads to " .. M.hostName(dest) .. ", which kept the game's own map (its first door is used)"
-          check = check + 1
-        end
-      end
-      def.warps[#def.warps + 1] = row
+    if header.regionMapSectionId ~= nil then
+      local n = header.regionMapSectionId
+      def.regionMapSectionId = island[n] and n or (require("Gen3EmLinkRuntime").SECTION + n)
     end
+    def.music = musicFor(S, header, name)
+    for i, w in ipairs(warps[eid] or {}) do def.warps[i] = door(w, name, id, i, name) end
     local rows = {}
     for _, c in ipairs(connections[eid] or {}) do
       local dest = M.nameOf(c.map)
-      if dest and found[dest] then rows[#rows + 1] = { dir = c.dir, map = M.newId(S, dest), offset = c.offset } end
+      local to = dest and (found[dest] and M.newId(S, dest) or rebuiltId[dest])
+      if to then rows[#rows + 1] = { dir = c.dir, map = to, offset = c.offset } end
     end
     def.connections = require("Gen3Connections").normalize(rows)
     def.bgEvents = (Em().signsFor(p, eid))
@@ -693,6 +910,134 @@ function M.apply(S)
     p.gen3EmHoennNew[id] = true
     added = added + 1
     report[#report + 1] = name .. ": ADDED (Emerald only): " .. #def.warps .. " doors, " .. #def.bgEvents .. " signs, " .. #def.objects .. " people"
+  end
+
+  -- The maps rebuilt whole: Emerald's doors, signs and everyday people, and of
+  -- the game's own people the ones M.REBUILT keeps (the ferry), on Emerald's
+  -- spots with their own scripts. A list you edited since stays as you left it.
+  for _, r in ipairs(rebuilds) do
+    local id, eid, re = r.id, r.eid, r.re
+    local lists = {}
+    if not r.settled.objects then
+      local game, emAt, rows, used = {}, {}, {}, {}
+      for _, o in ipairs((data[id] or {}).objects or {}) do if o.localId ~= nil then game[o.localId] = true end end
+      for _, e in ipairs((events[eid] or {}).objects or {}) do if e.localId ~= nil then emAt[e.localId] = e end end
+      local taken = {}
+      for _, o in ipairs(r.base.objects or {}) do
+        local e = o.localId ~= nil and re.keep and emAt[re.keep[o.localId]] or nil
+        local row
+        if e then
+          row = copy(o)
+          row.x, row.y = e.x, e.y
+          if e.elevation ~= nil and row.elevation ~= nil then row.elevation = e.elevation end
+          report[#report + 1] = ("%s: person %s kept, at %d,%d"):format(r.name, tostring(o.localId), e.x, e.y)
+        elseif o.localId == nil or not game[o.localId] then
+          -- one you added: where you put it, or the nearest free tile
+          row = copy(o)
+          if collAt(r.theirs, row.x, row.y) ~= 0 then
+            local x, y = nearest(r.theirs, row.x or 0, row.y or 0, row.elevation, taken)
+            if x then row.x, row.y = x, y end
+          end
+        end
+        if row then
+          rows[#rows + 1] = row
+          if row.localId ~= nil then used[row.localId] = true end
+          taken[row.y * 1024 + row.x] = true
+        end
+      end
+      local free = 1
+      for _, o in ipairs(peopleFor(p, eid, events)) do
+        if used[o.localId] then
+          while used[free] do free = free + 1 end
+          o.localId, o.index = free, free
+        end
+        used[o.localId] = true
+        rows[#rows + 1] = o
+      end
+      lists.objects = rows
+    end
+    if not r.settled.bgEvents then lists.bgEvents = (Em().signsFor(p, eid)) end
+    -- (Emerald's step triggers run Emerald's scripts; the game's own were for its own ground)
+    if not r.settled.coordEvents and #(r.base.coordEvents or {}) > 0 then lists.coordEvents = {} end
+    if not r.settled.warps then
+      lists.warps = {}
+      for i, w in ipairs(warps[eid] or {}) do lists.warps[i] = door(w, r.name, id, i, M.nameOf(eid)) end
+    end
+    local patch, done = r.patch, r.done
+    local rec = { kinds = {}, sums = {}, own = {}, made = done and done.made or patch == nil, rebuilt = true }
+    for _, kind in ipairs(KINDS) do
+      if lists[kind] then
+        patch = patch or {}
+        patch[kind] = lists[kind]
+        rec.kinds[kind], rec.sums[kind] = true, sum(lists[kind])
+        if done and done.rebuilt then
+          if done.own and done.own[kind] then rec.own[kind] = done.own[kind] end
+        elseif r.yours[kind] then rec.own[kind] = copy(r.yours[kind]) end
+      elseif done and done.kinds[kind] then
+        -- your edited list: still this swap's to take back when it goes off
+        rec.kinds[kind], rec.sums[kind] = true, (done.sums or {})[kind] or "edited"
+        if done.own and done.own[kind] then rec.own[kind] = done.own[kind] end
+      end
+    end
+    -- Emerald's neighbours there (the Frontier's east half)
+    local rows = {}
+    for _, c in ipairs(connections[eid] or {}) do
+      local dest = M.nameOf(c.map)
+      if dest and found[dest] then rows[#rows + 1] = { dir = c.dir, map = M.newId(S, dest), offset = c.offset } end
+    end
+    if #rows > 0 then
+      patch = patch or {}
+      if done and done.conn then rec.ownConn = done.ownConn
+      else rec.ownConn = patch.connections ~= nil and copy(patch.connections) or nil end
+      patch.connections = require("Gen3Connections").normalize(rows)
+      rec.conn = true
+    elseif done and done.conn and patch then
+      patch.connections = done.ownConn
+    end
+    if next(rec.own) == nil then rec.own = nil end
+    if next(r.settled) ~= nil then rec.settled = r.settled end
+    p.gen3.maps[id] = patch
+    p.gen3EmHoennMaps[id] = rec
+    report[#report + 1] = ("%s: REBUILT as Emerald's %s: %d doors, %d signs, %d people"):format(r.name, M.nameOf(eid),
+      #((patch or {}).warps or {}), #((patch or {}).bgEvents or {}), #((patch or {}).objects or {}))
+    -- the game's scripts that warp the player there land on Emerald's spot
+    moved = moved + land(S, re, report)
+    -- Fly lands where Emerald lands
+    local spot
+    if re.fly and found[re.fly] then
+      local heal = luaFile("data/generated/gba/region_map/heal_locations.lua") or {}
+      for _, row in pairs(heal.heal_locations or heal.whiteout or {}) do
+        if type(row) == "table" and row.map == "EM_" .. re.fly and tonumber(row.x) and tonumber(row.y) then
+          spot = { map = M.newId(S, re.fly), x = tonumber(row.x), y = tonumber(row.y) }
+        end
+      end
+    end
+    if not spot and re.arrive then spot = { map = id, x = re.arrive.to[1], y = re.arrive.to[2] } end
+    if spot then
+      p.gen3EmHoennFly = p.gen3EmHoennFly or {}
+      p.gen3EmHoennFly[id] = spot
+    end
+  end
+  -- The game's own Battle Tower, behind the Frontier's tower door: its doors
+  -- out lead to that door now
+  for _, own in pairs(ownTower) do
+    if own.from then
+      local patch = p.gen3.maps[own.id]
+      local yours = patch and patch.warps
+      local rows = copy(yours or data[own.id].warps or {})
+      for _, row in ipairs(rows) do
+        if row.destMap == own.host then
+          row.emHoennWas = { row.destMap, row.destWarp }
+          row.destMap, row.destWarp = own.from[1], own.from[2]
+        end
+      end
+      patch = patch or {}
+      patch.warps = rows
+      p.gen3.maps[own.id] = patch
+      p.gen3EmHoennMaps[own.id] = { kinds = { warps = true }, sums = { warps = sum(rows) }, link = true,
+        own = yours and { warps = copy(yours) } or nil, made = yours == nil }
+      report[#report + 1] = own.name .. ": the game's own, behind the Battle Frontier's tower door (its doors out lead there)"
+    end
   end
   p.gen3EmHoenn = true
   p.gen3EmHoennReport = report
@@ -716,6 +1061,27 @@ function M.setTent(S, town, on)
   end
   return true
 end
+
+local function setOption(S, key, value)
+  local p = S.project
+  if p[key] == value then return false end
+  local before = p[key]
+  p[key] = value
+  if M.enabled(p) then
+    local swapped, why = M.apply(S)
+    if not swapped then p[key] = before; return false, why end
+  end
+  return true
+end
+--- The Battle Tower's island: Emerald's Battle Frontier (on, as it starts) or
+-- the game's own island (off). Swaps again when Emerald's Hoenn is on.
+function M.setFrontier(S, on)
+  if on then return setOption(S, "gen3EmHoennFrontier", nil) end
+  return setOption(S, "gen3EmHoennFrontier", false)
+end
+--- Behind the Frontier's tower door: Emerald's Battle Tower lobby (on) or the
+-- game's own Battle Tower (off, as it starts).
+function M.setEmTower(S, on) return setOption(S, "gen3EmHoennTower", on and true or nil) end
 
 --- Take the Emerald-only places this added back out.
 function M.removeNew(p)
@@ -745,6 +1111,8 @@ function M.remove(S)
     end
   end
   M.removeNew(p)
+  M.unland(S)
+  p.gen3EmHoennFly = nil
   -- the signs and people of those places (the names of Emerald's words)
   p.gen3EmSigns, p.gen3EmTalk = nil, nil
   p.gen3EmHoenn, p.gen3EmHoennMaps, p.gen3EmHoennReport = nil, nil, nil
@@ -781,9 +1149,30 @@ function M.emit(project, encode, out)
     any = true
   end
   local prefix = project.game == "ruby" and "RU_" or "SA_"
+  -- the Battle Frontier's challenges: the maps that run Emerald's scripts
+  -- ({ map = Emerald's map }), and the other maps Emerald's scripts may name
+  local scope
+  if M.challengesOn(project) then
+    local maps, also = {}, {}
+    local function eidOf(id)
+      local spec = (project.gen3MapLayouts or {})[id]
+      local source = spec and spec.emHoenn and type(spec.source) == "string" and spec.source or nil
+      return source and source:sub(1, #Em().MAP) == Em().MAP and source:sub(#Em().MAP + 1) or nil
+    end
+    for id in pairs(project.gen3EmHoennNew or {}) do
+      local eid = eidOf(id)
+      if eid and M.scoped(M.nameOf(eid)) then maps[id] = eid elseif eid then also[eid] = id end
+    end
+    for id, rec in pairs(project.gen3EmHoennMaps or {}) do
+      local eid = rec.rebuilt and eidOf(id)
+      if eid then also[eid] = id end
+    end
+    if next(maps) ~= nil then scope = { maps = maps, also = also } end
+  end
   out[#out + 1] = "local emLink=(function()\n" .. assert(love.filesystem.read("tools/content-editor/Gen3EmLinkRuntime.lua"),
     "Gen3EmLinkRuntime.lua missing") .. "\nend)()\nemLink.install(mod," .. encode({ message = M.MESSAGE, host = "rse",
     wild = any and wild or nil, signs = any and project.gen3EmSigns or nil, people = any and project.gen3EmTalk or nil,
+    fly = project.gen3EmHoennFly, scope = scope,
     nurseMap = prefix .. "OLDALE_TOWN_POKEMON_CENTER_1F" }) .. ")"
 end
 

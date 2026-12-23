@@ -546,6 +546,13 @@ function M.install(mod,cfg)
     mod.hooks:wrap("editor.gen3.emlink.gfx",function(proceed,obj,...)
       local em=type(obj)=="table" and tonumber(obj.emGfx)
       if em then return EMGFX+em end
+      -- the Battle Frontier's challenges: Emerald's people, Emerald's sprites
+      local scoped=Space._editorEmScope
+      if scoped and scoped.active and scoped.active() then
+        local id=proceed(obj,...)
+        if type(id)=="number" and id>0 and id<EMGFX then return EMGFX+id end
+        return id
+      end
       return proceed(obj,...)
     end)
     local emCache={read=function(_,path)
@@ -595,6 +602,9 @@ function M.install(mod,cfg)
     end)
     local marts
     mod.hooks:wrap("editor.gen3.emlink.mart",function(proceed,key,...)
+      local scoped=Space._editorEmScope
+      local own=scoped and scoped.marts and scoped.marts(key)
+      if own then return own.items,own end
       if type(key)=="string" and key:sub(1,#M.MAP)==M.MAP then
         if marts==nil then
           marts={}
@@ -624,6 +634,30 @@ function M.install(mod,cfg)
     end)
   end
 
+  -- Fly (Emerald's Hoenn): a map rebuilt on Emerald's ground (the Battle
+  -- Tower's island, now the Battle Frontier) has the game's own landing spot
+  -- inside a building. cfg.fly gives each such map Emerald's spot instead:
+  -- { [map] = { map =, x =, y = } }.
+  if cfg.fly and next(cfg.fly) then
+    local okH,Heal=pcall(require,"src.core.game3.heal_locations")
+    if okH and type(Heal)=="table" and type(Heal.get)=="function" then
+      if not Heal._editorEmLink then
+        Heal._editorEmLink=true
+        local get=Heal.get
+        Heal.get=function(...) return Runtime.call("editor.gen3.emlink.fly",get,...) end
+      end
+      mod.hooks:wrap("editor.gen3.emlink.fly",function(proceed,...)
+        local row=proceed(...)
+        local to=type(row)=="table" and cfg.fly[row.map]
+        if type(to)~="table" then return row end
+        local out={}
+        for k,v in pairs(row) do out[k]=v end
+        out.map,out.x,out.y=to.map,to.x,to.y
+        return out
+      end)
+    end
+  end
+
   -- Places: the name a map shows when you walk in comes from its region map
   -- section. Emerald's are carried as 1000+id and named from the import.
   local okS,Sections=pcall(require,"src.import.gba.map_sections_extract")
@@ -651,6 +685,393 @@ function M.install(mod,cfg)
       end
       return proceed(secId,mapId,floorNum)
     end)
+  end
+
+  -- The Battle Frontier's challenges (Emerald's Hoenn, cfg.scope): on the
+  -- Frontier's indoor maps the game runs Emerald's own scripts. Those need the
+  -- engine to be Emerald there -- its script commands, specials, flags and
+  -- variables, texts, trainers and Battle Frontier data -- so while the player
+  -- is on one of cfg.scope.maps ({ [map] = Emerald's map }):
+  --   * the session reads as Emerald (session.version), and the script bundle
+  --     and the cache folder are the Emerald import's;
+  --   * flags and variables are a set of the Frontier's own, numbered
+  --     Emerald's way, kept in the mod's save data. The game's own are put
+  --     aside untouched and come back at the door. A few the engine itself
+  --     looks at (badges, Pokedex, running shoes, game clear) are copied in.
+  --   * Battle Frontier progress (streaks, Battle Points, symbols) lives in
+  --     the mod's save data too.
+  -- A save always writes the game's own version, flags and variables: the
+  -- save file is Ruby / Sapphire's whatever map it was made on.
+  if rse and type(cfg.scope)=="table" and type(cfg.scope.maps)=="table" and next(cfg.scope.maps) then
+    local scope=cfg.scope
+    local okAll,err=pcall(function()
+      local GV=require("src.core.GameVersion")
+      local Space=require("src.core.game3.scripting.space")
+      local Flags=require("src.core.game3.scripting.flags")
+      local Schema=require("src.core.game3.save_schema_firered")
+      local MapCatalog=require("src.import.gba.map_catalog")
+      local Constants=require("src.core.game3.constants")
+      local EM="emerald"
+      -- one state for the engine, whichever mod installs this
+      local St=Space._editorEmScope
+      if not St then St={on=false};Space._editorEmScope=St end
+      St.maps,St.modId=scope.maps,mod.id
+      local lines=0
+      local function log(msg)
+        msg="[emhoenn] "..tostring(msg)
+        print(msg)
+        lines=lines+1
+        if lines<=300 and love and love.filesystem and love.filesystem.append then
+          pcall(love.filesystem.append,"emhoenn-frontier.log",msg.."\n")
+        end
+      end
+      St.log=log
+      local function session()
+        local R=engine("src.core.game3.runtime")
+        return R and R.getSession and R.getSession() or nil
+      end
+      -- Emerald is on, for the session being played (not at the title screen,
+      -- nor for a save loaded since)
+      local function active() return St.on and St.session~=nil and session()==St.session end
+      St.active=active
+      local function saved(s)
+        s.modData=type(s.modData)=="table" and s.modData or {}
+        local d=s.modData[St.modId]
+        if type(d)~="table" then d={};s.modData[St.modId]=d end
+        if type(d.emScope)~="table" then d.emScope={} end
+        return d.emScope
+      end
+
+      -- Emerald's script bundle, from the import (as the game builds its own,
+      -- without installing anything). Its events also answer to this mod's ids.
+      local function bundle()
+        if St.bundle~=nil then return St.bundle or nil end
+        St.bundle=false
+        local base="data/generated/gba/scripts/"
+        local scripts,events=lua(base.."scripts.lua"),lua(base.."events.lua")
+        if not (scripts and events) then log("the Emerald import has no scripts");return nil end
+        local text,movements=lua(base.."text.lua") or {},lua(base.."movements.lua") or {}
+        local pack=objects()
+        for k,v in pairs(pack and pack.scripts or {}) do scripts[k]=v end
+        for k,v in pairs(pack and pack.text or {}) do text[k]=v end
+        for k,v in pairs(pack and pack.movements or {}) do movements[k]=v end
+        local b={scripts=scripts,text=text,movements=movements,events=events,
+          textTables=lua(base.."text_tables.lua"),fromCache=true,_editorEmScope=true}
+        Space.installLabels(b,{read=function(_,rel) return read(rel) end},"data/generated/gba")
+        setmetatable(events,{__index=function(t,k)
+          local eid=St.maps[k]
+          return eid and rawget(t,eid) or nil
+        end})
+        St.bundle=b
+        return b
+      end
+
+      -- Emerald's map ids -> this mod's maps
+      St.byName={}
+      for id,eid in pairs(St.maps) do St.byName[eid]=id end
+      for eid,id in pairs(scope.also or {}) do St.byName[eid]=id end
+      -- (group, number) of Emerald's maps -> this mod's maps
+      local slots
+      local function mapFor(group,num)
+        if not slots then
+          slots={}
+          local byName=St.byName
+          for name,row in pairs(Constants.of(EM).map_groups.byName) do
+            local id=byName["EM_"..tostring(name):gsub("^MAP_","")]
+            if id and type(row)=="table" then slots[row.group..":"..row.num]=id end
+          end
+        end
+        return slots[(tonumber(group) or -1)..":"..(tonumber(num) or -1)]
+      end
+
+      -- Flags the engine itself reads, copied in from the game's own
+      local MIRROR={"FLAG_SYS_POKEMON_GET","FLAG_SYS_POKEDEX_GET","FLAG_SYS_POKENAV_GET","FLAG_SYS_GAME_CLEAR",
+        "FLAG_SYS_B_DASH","FLAG_SYS_NATIONAL_DEX","FLAG_BADGE01_GET","FLAG_BADGE02_GET","FLAG_BADGE03_GET",
+        "FLAG_BADGE04_GET","FLAG_BADGE05_GET","FLAG_BADGE06_GET","FLAG_BADGE07_GET","FLAG_BADGE08_GET"}
+      local MIRROR_VARS={"VAR_NATIONAL_DEX"}
+      local function has(t,id) return type(t)=="table" and (t[id]==true or t[tostring(id)]==true) end
+      local function mirror(s)
+        local H,E=Flags.forVersion(St.host.version),Flags.forVersion(EM)
+        for _,name in ipairs(MIRROR) do
+          local h,e=H.IDS[name],E.IDS[name]
+          if h and e then
+            s.flags[e]=nil
+            s.flags[tostring(e)]=has(St.host.flags,h) and true or nil
+          end
+        end
+        for _,name in ipairs(MIRROR_VARS) do
+          local h,e=H.VAR_IDS[name],E.VAR_IDS[name]
+          local hv=type(St.host.vars)=="table" and (St.host.vars[h] or St.host.vars[tostring(h)])
+          if h and e and hv~=nil then s.vars[e]=nil;s.vars[tostring(e)]=hv end
+        end
+      end
+      -- The Frontier's own flags and variables start as an Emerald new game's
+      -- (what Emerald hides at the start is hidden)
+      local function fresh(b)
+        -- (read, not run: only its flags and variables, so nothing of it can
+        -- reach the game being played)
+        local store=Flags.newStore()
+        local key=require("src.core.game3.profile").of(EM).save.resetScript
+        local seen,n={},0
+        local function walk(k,depth)
+          local rows=type(k)=="string" and not seen[k] and depth<8 and b.scripts[k]
+          if type(rows)~="table" then return end
+          seen[k]=true
+          for _,row in ipairs(rows) do
+            local op=type(row)=="table" and row.op
+            if op=="setflag" or op=="clearflag" then
+              local id=tonumber(row.flag or row[1])
+              if id then Flags.setFlag(store,nil,id,op=="setflag");n=n+1 end
+            elseif op=="setvar" then
+              local id,v=tonumber(row.var or row[1]),tonumber(row.value or row[2])
+              if id and v and id>=0x4000 and id<0x8000 then Flags.setVar(store,nil,id,v) end
+            elseif op=="call" then walk(row.target,depth+1)
+            elseif op=="goto" then walk(row.target,depth+1);return
+            elseif op=="end" or op=="return" then return end
+          end
+        end
+        walk(key,0)
+        if n==0 then log("no "..tostring(key).." in the Emerald import") end
+        return Flags.serialize(store)
+      end
+      -- Battle Frontier progress: session fields the game's own save does not carry
+      local function fields()
+        local out={}
+        for _,name in ipairs({"src.core.game3.rse.frontier.util","src.core.game3.rse.frontier.apprentice"}) do
+          local ok,m=pcall(require,name)
+          local list=ok and type(m)=="table" and m.SAVE_FIELDS
+          if type(list)=="function" then list=list() end
+          for _,f in ipairs(type(list)=="table" and list or {}) do out[#out+1]=f end
+        end
+        return out
+      end
+      -- Map ids Emerald's own code names: this mod's ids for the same maps
+      local named=false
+      local function names()
+        if named then return end
+        named=true
+        local byName={}
+        for id,eid in pairs(St.maps) do byName[eid]=id end
+        local function swap(t,key)
+          if type(t)=="table" and type(t[key])=="string" and byName[t[key]] then t[key]=byName[t[key]] end
+        end
+        local function add(t)
+          if type(t)~="table" then return end
+          local more={}
+          for k,v in pairs(t) do if byName[k] then more[byName[k]]=v end end
+          for k,v in pairs(more) do t[k]=v end
+        end
+        local function mod3(name) local ok,m=pcall(require,name) return ok and type(m)=="table" and m or nil end
+        local Pike=mod3("src.core.game3.rse.frontier.pike")
+        if Pike then add(Pike.MAPS);swap(Pike,"WILD_ROOM") end
+        local Pyramid=mod3("src.core.game3.rse.frontier.pyramid")
+        if Pyramid then swap(Pyramid,"FLOOR_MAP");swap(Pyramid,"TOP_MAP") end
+        local Menu=mod3("src.ui.game3.rse.start_menu_data")
+        if Menu then add(Menu.PIKE_MAPS);add(Menu.PYRAMID_MAPS);swap(Menu,"MULTI_PARTNER_ROOM") end
+        local Factory=mod3("src.core.game3.rse.frontier.factory")
+        if Factory and type(Factory.inBattleFactory)=="function" then
+          local inFactory=Factory.inBattleFactory
+          Factory.inBattleFactory=function(sess,...)
+            local m=sess and St.maps[sess.map]
+            if m then return inFactory({map=m},...) end
+            return inFactory(sess,...)
+          end
+        end
+      end
+
+      local loaded=setmetatable({},{__mode="k"})
+      local function enter(s)
+        local b=bundle()
+        if not b then return false end
+        St.host={version=s.version,flags=s.flags,vars=s.vars,bundle=Space.bundle}
+        St.session=s
+        local d=saved(s)
+        if type(d.flags)~="table" or type(d.vars)~="table" then
+          local first=fresh(b)
+          d.flags,d.vars=first.flags,first.vars
+        end
+        s.flags,s.vars=d.flags,d.vars
+        s.version=EM
+        mirror(s)
+        -- (what an Emerald game always has: pokeemerald/src/battle_setup.c:1787)
+        if s.trainerRematches==nil then s.trainerRematches={} end
+        if s.trainerRematchStepCounter==nil then s.trainerRematchStepCounter=0 end
+        if not loaded[s] then
+          loaded[s]=true
+          d.fields=type(d.fields)=="table" and d.fields or {}
+          for _,f in ipairs(fields()) do if d.fields[f]~=nil then s[f]=d.fields[f] end end
+        end
+        Space.bundle=b
+        St.on=true
+        names()
+        return true
+      end
+      local function leave(s)
+        local d=saved(s)
+        d.flags,d.vars=s.flags,s.vars
+        d.fields=type(d.fields)=="table" and d.fields or {}
+        for _,f in ipairs(fields()) do d.fields[f]=s[f] end
+        s.flags,s.vars,s.version=St.host.flags,St.host.vars,St.host.version
+        if Space.bundle==St.bundle then Space.bundle=St.host.bundle end
+        St.on,St.host,St.session=false,nil,nil
+      end
+      -- Another save was loaded (or a new game begun) while the Frontier's set
+      -- was in use: that session is gone, and this one is the game's own.
+      local function settle(s)
+        if St.on and St.session~=s then
+          if Space.bundle==St.bundle and St.host then Space.bundle=St.host.bundle end
+          St.on,St.host,St.session=false,nil,nil
+          log("another session: back to the game's own")
+        end
+      end
+      local function switch(mod2,mapId)
+        local s=session()
+        if not s then return end
+        settle(s)
+        local want=St.maps[mapId]~=nil
+        if want==St.on then return end
+        -- the map being left writes its flags back first
+        if Space.active then Space.deactivate(mod2) end
+        local ok,why
+        if want then ok,why=pcall(enter,s) else ok,why=pcall(leave,s) end
+        if not ok or (want and why==false) then
+          log((want and "could not enter " or "could not leave ")..tostring(mapId)..": "..tostring(why))
+          -- never stay half way: the game's own view
+          if St.host then
+            s.flags,s.vars,s.version=St.host.flags,St.host.vars,St.host.version
+            if Space.bundle==St.bundle then Space.bundle=St.host.bundle end
+          end
+          St.on,St.host,St.session=false,nil,nil
+        else
+          log((want and "Emerald on " or "the game's own on ")..tostring(mapId))
+        end
+      end
+      local function hook(tbl,name,key,fn)
+        if type(tbl)~="table" or type(tbl[name])~="function" then log("engine has no "..key);return end
+        local mark="_editorEmScope_"..name
+        if not rawget(tbl,mark) then
+          tbl[mark]=true
+          local original=tbl[name]
+          tbl[name]=function(...) return Runtime.call(key,original,...) end
+        end
+        mod.hooks:wrap(key,fn)
+      end
+      hook(Space,"activate","editor.gen3.emscope.activate",function(proceed,mod2,mapId,...)
+        switch(mod2,mapId)
+        return proceed(mod2,mapId,...)
+      end)
+      -- a script that carries on across a warp: only inside one view
+      hook(Space,"retarget","editor.gen3.emscope.retarget",function(proceed,mod2,mapId,...)
+        local s=session()
+        if s then settle(s) end
+        if s and (St.maps[mapId]~=nil)~=St.on then
+          switch(mod2,mapId)
+          local vm=Space.activate(mod2,mapId,...)
+          -- the script that warped here ended with the map it was on
+          local Field=engine("src.core.game3.field")
+          if Field and Field.unlock then pcall(Field.unlock) end
+          log("a script's warp crossed the Frontier's door at "..tostring(mapId))
+          return vm
+        end
+        return proceed(mod2,mapId,...)
+      end)
+      -- Saving: the game's own version, flags and variables, whatever is in use
+      hook(Schema,"toSaveTable","editor.gen3.emscope.save",function(proceed,s,...)
+        if not (St.on and St.host and s==St.session and type(s)=="table") then return proceed(s,...) end
+        local d=saved(s)
+        d.flags,d.vars=s.flags,s.vars
+        d.fields=type(d.fields)=="table" and d.fields or {}
+        for _,f in ipairs(fields()) do d.fields[f]=s[f] end
+        local flags,vars,version=s.flags,s.vars,s.version
+        s.flags,s.vars,s.version=St.host.flags,St.host.vars,St.host.version
+        local ok,out=pcall(proceed,s,...)
+        s.flags,s.vars,s.version=flags,vars,version
+        if not ok then error(out,0) end
+        return out
+      end)
+      -- Emerald's files while Emerald is on
+      if not GV._editorEmScope then
+        GV._editorEmScope=true
+        local cachePrefix=GV.cachePrefix
+        GV.cachePrefix=function(id,...)
+          if id==nil and St.active and St.active() then return cachePrefix(EM) end
+          return cachePrefix(id,...)
+        end
+      end
+      -- Emerald's map numbers while Emerald is on
+      hook(MapCatalog,"mapIdFor","editor.gen3.emscope.mapid",function(proceed,group,num,...)
+        if active() then
+          local id=mapFor(group,num)
+          if id then return id end
+          log("a script names map "..tostring(group)..":"..tostring(num)..", which this mod does not have")
+        end
+        return proceed(group,num,...)
+      end)
+      -- ...and Emerald's shop lists
+      St.marts=function(key)
+        if not active() or type(key)~="string" then return nil end
+        if St.martList==nil then
+          St.martList={}
+          for _,e in pairs(((lua("data/generated/gba/scripts/marts.lua") or {}).marts) or {}) do
+            if type(e)=="table" and e.key and type(e.items)=="table" then St.martList[e.key]=e end
+          end
+        end
+        return St.martList[key]
+      end
+      -- ...and Emerald's heal locations (a Pokemon Center in there sets where a
+      -- blackout returns to by Emerald's number): Emerald's place, on this
+      -- mod's map, or none when the mod has no such map
+      local healRows
+      hook(engine("src.core.game3.heal_locations"),"get","editor.gen3.emscope.heal",function(proceed,id,...)
+        if not active() then return proceed(id,...) end
+        if healRows==nil then
+          local t=lua("data/generated/gba/region_map/heal_locations.lua") or {}
+          healRows=t.whiteout or t.heal_locations or {}
+        end
+        local row=healRows[tonumber(id) or -1]
+        if type(row)~="table" then return nil end
+        local to=St.byName and St.byName[row.map]
+        if not to then return nil end
+        return {map=to,x=tonumber(row.x) or 0,y=tonumber(row.y) or 0,healerLocalId=tonumber(row.healerLocalId)}
+      end)
+      -- specials Emerald's scripts call that the engine does not have: noted once each
+      local Natives=require("src.core.game3.scripting.natives")
+      local told={}
+      hook(Natives,"special","editor.gen3.emscope.special",function(proceed,ctx,id,...)
+        local a,b,known=proceed(ctx,id,...)
+        if active() and known==false and not told[id] then
+          told[id]=true
+          log("special "..tostring(id).." ("..tostring(Natives.specialName and Natives.specialName(id,EM))..") is not in the engine")
+        end
+        return a,b,known
+      end)
+      -- The maps: Emerald's own people, signs, triggers and map scripts
+      mod.events:on("game.ready",function(ev)
+        local maps=ev and ev.game and ev.game.data and ev.game.data.maps
+        local b=maps and bundle()
+        if not b then return end
+        local n=0
+        for id,eid in pairs(St.maps) do
+          local def,e=maps[id],rawget(b.events,eid)
+          if def and type(e)=="table" then
+            local objs={}
+            for i,row in ipairs(e.objects or {}) do
+              local copy={}
+              for k,v in pairs(row) do copy[k]=v end
+              objs[i]=copy
+            end
+            def.objects=objs
+            def.bgEvents=e.bgEvents or {}
+            def.coordEvents=e.coordEvents or {}
+            def.mapScripts=e.mapScripts or {}
+            n=n+1
+          end
+        end
+        log(n.." Battle Frontier maps run Emerald's scripts")
+      end,-200)
+      St.ready=true
+    end)
+    if not okAll then print("[emhoenn] the Battle Frontier's challenges are off: "..tostring(err)) end
   end
 
   -- Emerald map layouts, for Gen3Map's map layouts ("em:EM_…" sources).

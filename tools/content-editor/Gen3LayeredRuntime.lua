@@ -298,6 +298,8 @@ return "  local collisionModes="..encode(C.modes).."\n  local paintedCollision="
     -- One map that can't be built must not leave the rest unbuilt (which
     -- ones come after it depends on table order, so it differs between
     -- devices).
+    -- Edited maps by id, for the layout swap below: {layout=, batch=, pending=}
+    local editedLayouts={}
     local function build(id,source)
       local map=assert(ctx.game.data.maps[id],"Missing map "..id)
       local slots,seen,cells,behaviors,cellSlots={},{},{},{},{}
@@ -367,6 +369,7 @@ return "  local collisionModes="..encode(C.modes).."\n  local paintedCollision="
         map.midLayout=Layout.fromDecoded({width=width,height=height,cells=cells,
           borderWidth=border.width,borderHeight=border.height,borderMids=border.mids},id,source.baseTileset)
         layered.maps[id]={cellWidth=width,cellHeight=height,slotRefs=slots,cellSlots=cellSlots}
+        editedLayouts[id]={layout=map.midLayout}
         return
       end
       local cols=math.max(1,math.ceil(math.sqrt(#slots)))
@@ -374,7 +377,71 @@ return "  local collisionModes="..encode(C.modes).."\n  local paintedCollision="
       local ts={cols=cols,rows=rows,midCount=#slots,midToSlot={},quads={},overQuads={},layered=true,
         image=love.graphics.newCanvas(cols*16,rows*16),overImage=love.graphics.newCanvas(cols*16,rows*16)}
       ts.image:setFilter("nearest","nearest");ts.overImage:setFilter("nearest","nearest")
-      for i=0,#slots-1 do ts.midToSlot[i]=i end
+      -- Block numbers. A cell that is exactly one block of the map's own
+      -- tileset, with that block's own behaviour, keeps the game's number for
+      -- it. Everything else (mixed layers, another tileset, a painted
+      -- behaviour) gets a number that tileset does not use. The game's code
+      -- reads and writes the game's numbers (Cut, ash grass, ice and cracked
+      -- floors, setmetatile, layout swaps), and on an edited map it used to
+      -- meet the map's own compact numbers instead: wrong tiles and collision.
+      local base=source.baseTileset
+      local baseRef="@runtime:"..base
+      local baseBehaviors=Interactions.behaviors[base] or {}
+      local midOf={} -- place on the tile sheet (from 0) -> block number
+      local numbered=layered.compactNumbers~=true and pcall(function()
+        local baseTs=T.get(base)
+        local defined=assert(baseTs and baseTs.midToSlot,"no tileset "..tostring(base))
+        local cellSlotCount=#slots-#border.mids
+        local slotOfMid={}
+        local function ownBlock(refs)
+          local r=refs[1]
+          if #refs==1 and r.source==baseRef and (r.opacity or 1)==1 and not r.bridge
+              and type(r.tile)=="number" and defined[r.tile]~=nil then return r.tile end
+        end
+        for slot=0,cellSlotCount-1 do
+          local tile=ownBlock(slots[slot+1])
+          if tile~=nil and slotOfMid[tile]==nil and behaviors[slot]==(baseBehaviors[tile] or 0) then
+            midOf[slot]=tile;slotOfMid[tile]=slot
+          end
+        end
+        for slot=cellSlotCount,#slots-1 do -- the border's blocks
+          local tile=ownBlock(slots[slot+1])
+          if tile~=nil then
+            midOf[slot]=tile
+            if slotOfMid[tile]==nil then slotOfMid[tile]=slot end
+          end
+        end
+        local low,high=1022,1024
+        for slot=0,#slots-1 do
+          if midOf[slot]==nil then
+            while low>=0 and (defined[low]~=nil or slotOfMid[low]~=nil) do low=low-1 end
+            local number
+            if low>=0 then number=low;low=low-1 else number=high;high=high+1 end
+            midOf[slot]=number;slotOfMid[number]=slot
+          end
+        end
+        for number,slot in pairs(slotOfMid) do ts.midToSlot[number]=slot end
+      end)
+      if not numbered then
+        -- the map's own compact numbers, as before
+        midOf={};ts.midToSlot={}
+        for i=0,#slots-1 do midOf[i]=i;ts.midToSlot[i]=i end
+      end
+      local slotBehaviors=behaviors
+      behaviors={}
+      for slot=0,#slots-1 do
+        local number=midOf[slot]
+        if ts.midToSlot[number]==slot then behaviors[number]=slotBehaviors[slot] end
+      end
+      if numbered then
+        for number in pairs(ts.midToSlot) do
+          if behaviors[number]==nil then behaviors[number]=baseBehaviors[number] or 0 end
+        end
+        -- a game block the map does not show yet answers with its own behaviour
+        setmetatable(behaviors,{__index=baseBehaviors})
+      end
+      for index,cell in ipairs(cells) do cell.mid=midOf[cellSlots[index]-1] end
+      for i=1,#borderMids do borderMids[i]=midOf[borderMids[i]] end
       local pair="editor_"..mod.id.."_"..id
       local entry={ts=ts,slots=slots};prepare(entry);render(entry);built[id]=entry
       ts._editorDrawn=1
@@ -387,35 +454,38 @@ return "  local collisionModes="..encode(C.modes).."\n  local paintedCollision="
       map._editorBridges=source.gen3Bridges
       map.midLayout=Layout.fromDecoded({width=width,height=height,cells=cells,
         borderWidth=border.width,borderHeight=border.height,borderMids=borderMids},id,pair)
-      -- The map's scripts still write ROM metatile IDs of its base tileset
-      -- (the Mansion switches, the lab floors, Rocket Hideout doors): written
-      -- straight into this layout they would pick compact atlas slots at
-      -- random. Translate each written ID to the slot that is exactly that
-      -- native block, adding the slot (and growing the canvas) when the map
-      -- never painted it.
+      -- The map's scripts write the game's block numbers of its base tileset
+      -- (the Mansion switches, the lab floors, Rocket Hideout doors). A block
+      -- the map never painted gets a place on the map's tile sheet (the sheet
+      -- grows when it is full) under the game's own number. With the old
+      -- compact numbers it is translated to the map's number for that block.
       local layout=map.midLayout
-      local base=source.baseTileset
-      local baseRef="@runtime:"..base
-      local baseBehaviors=Interactions.behaviors[base] or {}
       local nativeSlot={}
-      for i,refs in ipairs(slots) do
-        local r=refs[1]
-        if #refs==1 and r.source==baseRef and (r.opacity or 1)==1 and not r.bridge then
-          local slot=i-1
-          -- Prefer the slot that also kept the block's own behaviour.
-          if nativeSlot[r.tile]==nil or behaviors[slot]==(baseBehaviors[r.tile] or 0) then nativeSlot[r.tile]=slot end
+      local info={layout=layout}
+      editedLayouts[id]=info
+      if not numbered then
+        for i,refs in ipairs(slots) do
+          local r=refs[1]
+          if #refs==1 and r.source==baseRef and (r.opacity or 1)==1 and not r.bridge then
+            local slot=i-1
+            -- Prefer the slot that also kept the block's own behaviour.
+            if nativeSlot[r.tile]==nil or behaviors[slot]==(baseBehaviors[r.tile] or 0) then nativeSlot[r.tile]=slot end
+          end
         end
       end
       local function slotForNative(mid)
         mid=tonumber(mid) or 0
-        local slot=nativeSlot[mid]
-        if slot then return slot end
-        slot=#slots
+        if numbered then
+          if ts.midToSlot[mid]~=nil then return mid end
+        elseif nativeSlot[mid] then return nativeSlot[mid] end
+        local slot=#slots
+        local number=numbered and mid or slot
         slots[slot+1]={{source=baseRef,tile=mid,opacity=1}}
-        behaviors[slot]=baseBehaviors[mid] or 0
-        nativeSlot[mid]=slot
-        ts.midToSlot[slot]=slot;ts.midCount=#slots
-        local ok,err=pcall(function()
+        behaviors[number]=baseBehaviors[mid] or 0
+        nativeSlot[mid]=number
+        ts.midToSlot[number]=slot;ts.midCount=#slots
+        -- Many tiles written at once (a layout swap) are drawn once at the end.
+        local function draw()
           if #slots>ts.cols*ts.rows then
             local c=math.max(1,math.ceil(math.sqrt(#slots)))
             local r=math.max(1,math.ceil(#slots/c))
@@ -430,11 +500,13 @@ return "  local collisionModes="..encode(C.modes).."\n  local paintedCollision="
           end
           prepare(entry);render(entry)
           ts._editorDrawn=(ts._editorDrawn or 0)+1
-        end)
+        end
+        local ok,err=true,nil
+        if info.batch then info.pending=draw else ok,err=pcall(draw) end
         if not ok then print("[editor layers] map "..tostring(id).." script tile "..mid.." not drawn: "..tostring(err)) end
         local okView,FieldView=pcall(require,"src.core.game3.field_view")
         if okView and FieldView then FieldView._nativeDirty=true end
-        return slot
+        return number
       end
       local apply=layout.applyOverride
       layout.applyOverride=function(self,x,y,mid,coll,elev)
@@ -453,6 +525,62 @@ return "  local collisionModes="..encode(C.modes).."\n  local paintedCollision="
       local ok,err=pcall(build,id,source)
       if not ok then print("[editor layers] map "..tostring(id).." not built: "..tostring(err)) end
     end
+    -- [layout swap begin]
+    -- A layout the game swaps onto a map (setmaplayoutindex: Route 130's Mirage
+    -- Island). The game writes every cell that differs from what the map shows
+    -- now. On an edited map that is every cell the modder changed (and, with
+    -- the map's own block numbers, nearly all of them), so the whole edited map
+    -- was overwritten with the game's. Only the cells where the swapped layout
+    -- differs from the game's own layout of this map are written: the island
+    -- appears, the rest of the edited map stays.
+    local nativeLayouts={}
+    local function nativeLayout(mapId,layout)
+      local known=nativeLayouts[mapId]
+      if known~=nil then return known or nil end
+      local found=false
+      pcall(function()
+        local Extract=require("src.import.gba.extract_island1")
+        local Dataset=require("src.core.game3.dataset")
+        local root=Extract.NATIVE_ROOT or ((Extract.CACHE_ROOT or "data/generated/gba").."/native")
+        local blob=Dataset.cache():read(root.."/layouts/"..mapId..".mid")
+        local decoded=blob and require("src.import.gba.native_pack").decodeMidLayout(blob)
+        if decoded and decoded.width==layout.width and decoded.height==layout.height then found=decoded end
+      end)
+      nativeLayouts[mapId]=found
+      return found or nil
+    end
+    mod.hooks:wrap("script.command",function(proceed,c,name,row,...)
+      if name~="setmaplayoutindex" then return proceed(c,name,row,...) end
+      local okR,GameRuntime=pcall(require,"src.core.game3.runtime")
+      local session=okR and type(GameRuntime)=="table" and GameRuntime.getSession and GameRuntime.getSession()
+      local mapId=session and session.map
+      local info=mapId and editedLayouts[mapId]
+      local base=info and nativeLayout(mapId,info.layout)
+      if not base then return proceed(c,name,row,...) end
+      local layout=info.layout
+      local own=rawget(layout,"applyOverride")
+      local write=layout.applyOverride
+      info.batch=true
+      layout.applyOverride=function(self,x,y,mid,coll,elev)
+        local cell=base.cells[y*base.width+x+1]
+        if cell and cell.mid==mid and cell.coll==coll and cell.elev==elev then return end
+        return write(self,x,y,mid,coll,elev)
+      end
+      local ok,r1,r2,r3=pcall(proceed,c,name,row,...)
+      layout.applyOverride=own
+      info.batch=false
+      local draw=info.pending
+      info.pending=nil
+      if draw then
+        local okDraw,err=pcall(draw)
+        if not okDraw then print("[editor layers] map "..tostring(mapId).." swapped layout not drawn: "..tostring(err)) end
+        local okView,FieldView=pcall(require,"src.core.game3.field_view")
+        if okView and FieldView then FieldView._nativeDirty=true end
+      end
+      if not ok then error(r1,0) end
+      return r1,r2,r3
+    end)
+    -- [layout swap end]
     -- Runtimes from 0.3.6x keep at most NativeTileset.RESIDENT_MAX atlases and
     -- release the rest. The field view keeps the atlases of the maps it shows:
     -- for an edited map that is only its own canvas, not the native atlases its

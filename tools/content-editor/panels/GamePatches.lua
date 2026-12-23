@@ -261,7 +261,9 @@ local function emHoennText(S)
     "Play this Ruby / Sapphire mod on Emerald's maps. Each of the game's maps that Emerald also has takes Emerald's layout and tiles; its people, trainers, items, signs, doors and scripts stay Ruby / Sapphire's, so the story is the same.",
     "Where Emerald moved the ground, the map's people, doors, triggers and signs move with it: to where Emerald has the same one, or to the nearest free tile. Those moves are saved as ordinary edits to the map's events, so you can change them like any other.",
     "Towns, cities and routes are always swapped. A building or cave is swapped when Emerald's version can take this game's events as they are: same size, the same doors to the same places, and no script that changes a tile Emerald moved. Places Emerald only renamed (the League's halls, the dive spots, a few houses) count as the same place. The ones Emerald rebuilt (some Gyms, the Pokemon Center upstairs, the Trick House) keep the game's own map, and are listed below.",
-    "Emerald-only places a door leads to are added as new maps of this game's, with their doors, signs, everyday people and wild Pokemon: Altering Cave, Mirage Tower, Desert Underpass, Steven's cave in Meteor Falls, Trainer Hill, Emerald's Magma Hideout, Terra and Marine Cave, Sootopolis's extra house. They come without Emerald's story: no trainers, items, legendary Pokemon or scripted scenes, and doors Emerald opens with a script (the Magma Hideout, Terra and Marine Cave) stay shut. Places only a script leads to (the Battle Frontier, Navel Rock, Birth and Faraway Island) are not added yet.",
+    "Emerald-only places a door leads to are added as new maps of this game's, with their doors, signs, everyday people and wild Pokemon: Altering Cave, Mirage Tower, Desert Underpass, Steven's cave in Meteor Falls, Trainer Hill, Emerald's Magma Hideout, Terra and Marine Cave, Sootopolis's extra house. They come without Emerald's story: no trainers, items, legendary Pokemon or scripted scenes, and doors Emerald opens with a script (the Magma Hideout, Terra and Marine Cave) stay shut. Other places only a script leads to (Navel Rock, Birth and Faraway Island) are not added yet.",
+    "Battle Frontier: the Battle Tower's island becomes Emerald's Battle Frontier, all of it. Emerald built the Frontier on that island, so the island's own map is rebuilt on Emerald's (its west half) and every other Frontier map is added: the east half, all seven facilities with their rooms, the Pokemon Center, Mart, lounges, Ranking Hall, Exchange Service Corner and Artisan Cave. The ferry runs on the game's own scripts and lands at the Frontier's dock, and its lady takes you back; Fly lands outside the Frontier's Pokemon Center. Behind the tower's door is the game's own Battle Tower, so the tower works as it always did. Settings below: keep the game's own island instead, or put Emerald's tower lobby behind the tower's door.",
+    "Battle Frontier challenges (a setting, on to start with): inside the Frontier's buildings the game runs Emerald's own scripts, so the attendants take challenges, with Battle Points, the Frontier Pass, the Exchange Service Corner and the rest. In there the game works as Emerald: the Frontier has its own flags and variables and its own records, kept in the mod's part of the save, and yours are set aside untouched until you step back out. The save file stays this game's own. Off: the buildings have their everyday people only. This is new and needs testing in the game; a file emhoenn-frontier.log in the game's save folder notes what it did.",
     "Contest hall or Battle Tent: in Slateport, Verdanturf and Fallarbor, Emerald put a Battle Tent in the contest hall's building. Each town keeps its contest hall unless you choose the tent below. A tent is the lobby only for now (its people talk; tent battles need Emerald's own scripts), and choosing it closes that town's contest hall.",
     "Turn the switch off and on again after an update to pick up new maps.",
     "Maps whose layout you have already edited are left alone. Events you edited are kept: a person whose script or look you changed keeps it and still moves with the ground; a person you added or moved stays where you put them (stepping aside only if Emerald has a wall there). That holds for edits made after the swap too, and when you swap again. Turning it off puts every swapped map back on the game's own layout, and its events back to yours where you had edited them, else the game's.",
@@ -774,6 +776,35 @@ M.PATCHES = {
             off = name .. ": the building is the game's own contest hall" },
         }
       end
+      out[#out + 1] = {
+        id = "emfrontier", title = "Battle Frontier", subtitle = "Emerald's Battle Frontier on the Battle Tower's island",
+        isOn = function(S) return require("Gen3EmHoenn").frontierOn(S.project) end,
+        setOn = function(S, on)
+          local done, why = require("Gen3EmHoenn").setFrontier(S, on)
+          if not done and why then S.status = why end
+          return done
+        end,
+        status = { on = "Battle Frontier on: the ferry lands at Emerald's Battle Frontier (the game's own Battle Tower is behind its tower door)",
+          off = "Battle Frontier off: the Battle Tower's island is the game's own" },
+      }
+      out[#out + 1] = {
+        id = "emchallenges", title = "Battle Frontier challenges", subtitle = "Emerald's own scripts inside the Frontier's buildings, so the facilities take challenges",
+        isOn = function(S) return require("Gen3EmHoenn").challengesOn(S.project) end,
+        setOn = function(S, on) return require("Gen3EmHoenn").setChallenges(S, on) end,
+        status = { on = "Challenges on: the Frontier's buildings run Emerald's scripts (needs testing in the game)",
+          off = "Challenges off: the Frontier's buildings have their everyday people only" },
+      }
+      out[#out + 1] = {
+        id = "emtower", title = "Emerald's Battle Tower", subtitle = "Emerald's tower lobby behind the Frontier's tower door, instead of the game's own Battle Tower",
+        isOn = function(S) return require("Gen3EmHoenn").emTowerOn(S.project) end,
+        setOn = function(S, on)
+          local done, why = require("Gen3EmHoenn").setEmTower(S, on)
+          if not done and why then S.status = why end
+          return done
+        end,
+        status = { on = "Tower: Emerald's lobby (it takes challenges when Battle Frontier challenges is on); the game's own Battle Tower is closed",
+          off = "Tower: the game's own Battle Tower, behind the Frontier's tower door" },
+      }
       return out
     end)(),
   },

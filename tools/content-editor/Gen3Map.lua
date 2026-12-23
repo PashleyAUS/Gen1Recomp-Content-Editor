@@ -224,6 +224,10 @@ function M.emit(project, encode, out)
   for id in pairs((project.gen3 or {}).maps or {}) do terrain[id] = terrain[id] or {} end
   for id in pairs(project.gen3MapLayouts or {}) do terrain[id]=terrain[id] or {} end
   for id in pairs(project.gen3Borders or {}) do terrain[id]=terrain[id] or {} end
+  -- A map that gets the events of its other layout (Mirage Island on Route 130)
+  -- is not an edited map, but its event lists changed: they must reach the game's
+  -- event list too, or the game puts its own back each time the map loads.
+  for id in pairs(project.gen3AltBuild or {}) do terrain[id]=terrain[id] or {} end
   if not next(terrain) then return end
   out[#out+1] = "  local terrain = " .. encode(terrain)
   -- Other layouts of a map (Gen3AltLayouts): their cells go on when the game swaps one in.
