@@ -1698,6 +1698,7 @@ function M.install(mod,cfg)
           if #list==0 then return nil end
           local okT,tpack=pcall(fpack,"trainers")
           local given=0
+          local turn
           if okT and type(tpack)=="table" and type(tpack.trainers)=="table" then
             for _,tr in pairs(tpack.trainers) do
               local set=type(tr)=="table" and tr.monSet
@@ -1715,10 +1716,21 @@ function M.install(mod,cfg)
                 -- A trainer picks from the list at random, so one more
                 -- entry among sixty would hardly ever come up: the added
                 -- ones are entered often enough to be about one pick in six.
+                -- A mod with hundreds of Pokemon would swamp the list the
+                -- other way: then each trainer takes only as many of them as
+                -- keeps it at one in six, a different stretch for each
+                -- trainer so that all of them turn up somewhere.
                 if #mine>0 then
-                  local times=math.max(1,math.floor(#set/(5*#mine)+0.5))
-                  for _=1,times do
-                    for _,mid in ipairs(mine) do set[#set+1]=mid end
+                  local room=math.max(1,math.floor(#set/5+0.5))
+                  if #mine>room then
+                    turn=(turn or 0)+1
+                    local from=(turn*room)%#mine
+                    for k=1,room do set[#set+1]=mine[(from+k-1)%#mine+1] end
+                  else
+                    local times=math.max(1,math.floor(room/#mine+0.5))
+                    for _=1,times do
+                      for _,mid in ipairs(mine) do set[#set+1]=mid end
+                    end
                   end
                 end
               end
@@ -1800,10 +1812,9 @@ function M.install(mod,cfg)
             if not fit or #fit==0 then return id end
             local Rng=engine("src.core.game3.rng")
             if not (Rng and type(Rng.Random)=="function") then return id end
-            -- about one pick in six is an added Pokemon (more, if there
-            -- are so many that their fair share of the range is more)
+            -- about one pick in six is an added Pokemon, however many there are
             local size=row[2]-row[1]+1
-            local weight=math.max(#fit,math.floor(size/5+0.5))
+            local weight=math.max(1,math.floor(size/5+0.5))
             local roll=Rng.Random()%(size+weight)
             if roll<size then return id end
             return fit[(roll-size)%#fit+1]
@@ -1952,12 +1963,30 @@ function M.install(mod,cfg)
           end
           BC.entry=function(key,...)
             if not (St.inside and St.inside()) then return entry(key,...) end
-            local m=BC._manifest
-            if not (type(m)=="table" and type(m.entries)=="table" and m.entries[key]) then
+            local function has()
+              local m=BC._manifest
+              return type(m)=="table" and type(m.entries)=="table" and m.entries[key]~=nil
+            end
+            if not has() then
               local okF,did=pcall(fill)
-              if okF and did then
+              if okF and did and has() then
                 if type(BC._entries)=="table" then BC._entries[key]=nil end
                 log("battle background "..tostring(key).." taken from Emerald's list")
+              end
+            end
+            -- Still none (an Emerald import made by an older version of the
+            -- game has no such entry): the game's own Battle Tower arena,
+            -- which is what the Frontier's is, or failing that any indoor
+            -- one. A battle is never stopped for want of a backdrop.
+            if not has() then
+              local m=BC._manifest
+              if type(m)~="table" then m={};BC._manifest=m end
+              if type(m.entries)~="table" then m.entries={} end
+              local stand=m.entries.tower or m.entries.building or m.entries.gym or select(2,next(m.entries))
+              if stand then
+                m.entries[key]=stand
+                if type(BC._entries)=="table" then BC._entries[key]=nil end
+                log("battle background "..tostring(key).." is in neither list: "..tostring(stand.file).." stands in (re-importing Emerald should bring it)")
               end
             end
             return entry(key,...)
