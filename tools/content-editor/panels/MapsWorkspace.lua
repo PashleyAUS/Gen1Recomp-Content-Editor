@@ -187,6 +187,12 @@ function MapsWorkspace.draw(S, x, y, w, h, App)
   local profileH=S.tab=='maps3d' and Generation.isGen3(S) and 36*s or 0
   local barH = 76 * s + moreH + profileH
   local selected = S.mapId or S.builderMapId
+  -- A map's other layout (Mirage Island) is put aside by each build; while it
+  -- is the open map it comes back.
+  if selected and S.project and Generation.isGen3(S) then
+    local Alt=require("Gen3AltLayouts")
+    if Alt.parse(selected) then Alt.open(S,selected);Alt.tend(S,selected) end
+  end
   local isLayered = selected and S.project and S.project.layeredMaps
     and S.project.layeredMaps[selected] ~= nil
 
@@ -245,34 +251,32 @@ function MapsWorkspace.draw(S, x, y, w, h, App)
       S.mapBorderEditor and "Back to map" or "Border",{kind="ghost",enabled=S.project~=nil}) then
     S.mapBorderEditor=not S.mapBorderEditor;S.g3MapId=selected;S.g3MapMode="border";S.g3Tool="Paint"
   end
-  -- Another layout the game swaps onto this map (Route 130's Mirage Island):
-  -- opens it in the Terrain painter (Gen3AltLayouts).
+  -- Another layout the game swaps onto this map (Route 130's Mirage Island)
+  -- is a map of its own here (Gen3AltLayouts): the button opens it.
   if Generation.isGen3(S) and S.project and selected then
     local Alt=require("Gen3AltLayouts")
     local alts=Alt.forMap(S,selected)
     local function openAlt(id)
-      S.mapBorderEditor=true;S.g3MapId=id;S.g3MapMode="terrain";S.g3Tool="Paint"
-      S.status="Paint tiles here; they show when the game swaps this layout in. Back to map returns."
-    end
-    local shownNow=Alt.shown(S,selected)
-    if alts[1] and Kit.button(x+770*s,actionY,150*s,28*s,#alts==1 and alts[1].short or "Other layouts",{kind=shownNow and "primary" or "accent",
-        tooltip="Paint "..(#alts==1 and alts[1].label or "the other layouts the game swaps onto this map")..", or show it over the map to place its own events"}) then
-      local ids,labels,acts={},{},{}
-      for _,alt in ipairs(alts) do
-        local paint,show="paint:"..alt.id,"show:"..alt.id
-        ids[#ids+1]=paint;labels[paint]=alt.short..": paint its tiles";acts[paint]=function() openAlt(alt.id) end
-        if shownNow==alt.n then
-          ids[#ids+1]=show;labels[show]=alt.short..": stop showing it on the map"
-          acts[show]=function() Alt.show(S,selected,nil);S.status="Showing "..tostring(selected).." as it normally is." end
-        else
-          ids[#ids+1]=show;labels[show]=alt.short..": show it on the map (place its events)"
-          acts[show]=function()
-            Alt.show(S,selected,alt.n);S.mapBorderEditor=false
-            S.status=alt.short.." is shown. Events you place now are only there with it; Edit Event > Shows changes that."
-          end
-        end
+      Alt.open(S,id)
+      S.mapBorderEditor=false
+      if beginEditingMap(S,App,id) then
+        Alt.tend(S,id)
+        S.status="Editing "..(Alt.label(S,id) or id)..". In the game it is only there while the game shows it."
       end
-      require("ChoicePicker").open(S,{ids=ids,labels=labels,title=#alts==1 and alts[1].short:upper() or "OTHER LAYOUTS",onPick=function(id) if acts[id] then acts[id]() end end})
+    end
+    local host=Alt.parse(selected)
+    if host then
+      if Kit.button(x+770*s,actionY,150*s,28*s,"Back to its map",{kind="ghost",tooltip="Open "..tostring(host)}) then
+        S.mapId,S.builderMapId=host,host
+      end
+    elseif alts[1] and Kit.button(x+770*s,actionY,150*s,28*s,#alts==1 and alts[1].short or "Other layouts",{kind="accent",
+        tooltip="Edit "..(#alts==1 and alts[1].label or "the other layouts the game swaps onto this map").." like any other map"}) then
+      if #alts==1 then openAlt(alts[1].id)
+      else
+        local ids,labels={},{}
+        for _,alt in ipairs(alts) do ids[#ids+1]=alt.id;labels[alt.id]=alt.label end
+        require("ChoicePicker").open(S,{ids=ids,labels=labels,title="OTHER LAYOUTS",onPick=openAlt})
+      end
     end
   end
   -- A FireRed map's layout under a new name, without its events or story

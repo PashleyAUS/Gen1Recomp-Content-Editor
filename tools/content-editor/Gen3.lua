@@ -204,6 +204,9 @@ function Gen3.emit(project, encode)
   end]]
   for _, name in ipairs(Gen3.registries) do
     local records = (project.gen3 or {})[name] or {}
+    -- Events of a map's other layout (Mirage Island) go on its host map's lists.
+    local altExact = {}
+    if name == "maps" then records, altExact = require("Gen3AltLayouts").mergedMaps(project, records) end
     local ids = {}
     for id in pairs(records) do ids[#ids + 1] = id end
     table.sort(ids)
@@ -214,7 +217,7 @@ function Gen3.emit(project, encode)
       -- Expansion mods can edit thousands of records. Keep each payload in
       -- its own function so the entry point stays within LuaJIT's limits.
       out[#out+1]="  do local function applyRecord()"
-      if mode=="patch" and ((project.gen3Exact or {})[name] or {})[id] then
+      if mode=="patch" and (((project.gen3Exact or {})[name] or {})[id] or altExact[id]) then
         out[#out+1]=string.format("  do local value = {}; for k,v in pairs(mod.content.%s:get(%q) or {}) do value[k]=v end",name,id)
         out[#out+1]="    for k,v in pairs(assetPaths("..encode(records[id])..")) do value[k]=v end"
         out[#out+1]=string.format("    mod.content.%s:override(%q,value) end",name,id)

@@ -1293,13 +1293,6 @@ local function drawCanvas(S, source, x, y, w, h, App)
 
   drawConnectedNeighbors(S, source, camX, camY, viewW, viewH)
 
-  -- Another layout of this map shown over it (Gen3AltLayouts): Route 130 with
-  -- Mirage Island, so its events can be placed where the island is.
-  local altCells
-  if Generation.isGen3(S) then
-    local okAlt, cells = pcall(function() return require("Gen3AltLayouts").overlay(S, source) end)
-    altCells = okAlt and cells or nil
-  end
   for cy = y0, y1 do
     for cx = x0, x1 do
       local dx, dy = cx * CELL, cy * CELL
@@ -1313,8 +1306,6 @@ local function drawCanvas(S, source, x, y, w, h, App)
           end
         end
       end
-      local altTile = altCells and altCells[cy * source.cellWidth + cx + 1]
-      if altTile then drawSourceTile(S, resolveSource(altTile.source), altTile.tile, dx, dy, CELL, 1) end
       local bridge=(source.gen3Bridges or {})[cy*source.cellWidth+cx+1]
       if bridge then
         if bridge.tile then drawSourceTile(S,resolveSource(bridge.tile.source),bridge.tile.tile,dx,dy,CELL,1) end

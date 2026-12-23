@@ -46,6 +46,8 @@ function M.prepare(S)
       end
     end
   end
+  -- Other layouts of a map (Mirage Island) are maps in the Map Builder.
+  pcall(function() require("Gen3AltLayouts").register(S) end)
   if S.project then S.project.gen3Workspace=1 end
   -- Older editor projects may contain an untouched copy of the lossy cache.
   -- Explicit connection edits made by the new editor are never repaired again.
@@ -163,8 +165,9 @@ function M.compile(S)
   -- Characters that walk up to the player on chosen tiles: their walks follow
   -- the map as it is now.
   pcall(function() require("Gen3Spot").refreshAll(S) end)
-  -- Events that belong to another layout of their map (Gen3AltLayouts).
-  pcall(function() require("Gen3AltLayouts").clean(S) end)
+  -- Other layouts of a map (Mirage Island) are edited as maps but are not
+  -- maps of the game: they leave the project's maps before anything is built.
+  require("Gen3AltLayouts").checkIn(S)
   for _,source in pairs(p.layeredMaps or {}) do require("Gen3Bridges").validate(source) end
   p.gen3=p.gen3 or {};p.gen3.maps=p.gen3.maps or {}
   p.gen3Exact=p.gen3Exact or {};p.gen3Exact.maps=p.gen3Exact.maps or {}
@@ -222,6 +225,9 @@ function M.compile(S)
       p.gen3.maps[mapId].warps=warps
     end
   end
+  -- Other layouts of a map: their tiles and events, now the exits have numbers.
+  local okAlt,altNote=pcall(require("Gen3AltLayouts").build,S,index,byMap)
+  if not okAlt then altNote="Other layouts were not built: "..tostring(altNote) end
   -- Maps without an editable copy name a door on another map by its number.
   -- When an editable map's doors are deleted, added or reordered its numbers
   -- move, so those maps follow: each endpoint remembers the number it had
@@ -264,6 +270,6 @@ function M.compile(S)
     if type(source)=="table" then source._uniqueSig,source._uniqueTiles=nil,nil end
   end
   p.gen3TileAnimations=copy(p.runtimeTileAnims or {})
-  return true,"Compiled Gen 3 workspace"
+  return true,altNote or "Compiled Gen 3 workspace"
 end
 return M

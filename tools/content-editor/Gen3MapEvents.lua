@@ -22,7 +22,7 @@ function M.ensureWildScript(S,mapId,index)
   S.project.gen3Modes.map_scripts[key]="register";ev.scriptKey=key
   return true
 end
-local function placeEvent(S,tool,x,y,App)
+function M.place(S,tool,x,y,App)
   if tool=="item" then return require("Gen3MapTemplates").place(S,x,y,App,"pickup") end
   local kind=({object="objects",wild="objects",sign="signs",trigger="coordEvents",warp="warps"})[tool]
   if not kind then return false end
@@ -59,27 +59,6 @@ local function placeEvent(S,tool,x,y,App)
   App.markDirty()
   require("Gen3EventWindow").request(S,S.mapId,kind,index)
   return true
-end
--- While another layout of the map is shown over it (Mirage Island), what is
--- placed belongs to that layout: it is on the map only when the layout is.
-function M.place(S,tool,x,y,App)
-  local mapId=S.mapId
-  local Alt=require("Gen3AltLayouts")
-  local n=mapId and Alt.shown(S,mapId)
-  if not n or tool=="warp" then return placeEvent(S,tool,x,y,App) end
-  local before={}
-  local function rowsOf(kind) return ((S.project.maps or {})[mapId] or {})[kind] or {} end
-  for _,kind in ipairs({"objects","signs","coordEvents"}) do
-    before[kind]={}
-    for _,row in ipairs(rowsOf(kind)) do before[kind][row]=true end
-  end
-  local result=placeEvent(S,tool,x,y,App)
-  for _,kind in ipairs({"objects","signs","coordEvents"}) do
-    for _,row in ipairs(rowsOf(kind)) do
-      if type(row)=="table" and not before[kind][row] then row.altLayout=n end
-    end
-  end
-  return result
 end
 local function scriptUsed(project,script)
   for _,map in pairs(project.maps or {}) do

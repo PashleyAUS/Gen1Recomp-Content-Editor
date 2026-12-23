@@ -1,15 +1,19 @@
 -- Other layouts of a game map: the layout a script swaps onto a map with
 -- setmaplayoutindex (Route 130's Mirage Island). The game keeps each as
 -- layouts/alt_<number>.mid, the same size as the map.
--- In the editor one is a map id of its own, "<map>__ALT<number>", that only has
--- terrain: MAPS > (the map) > its button opens it in the Terrain painter, and
--- what is painted is kept as single cells in project.gen3Terrain like any other
--- terrain edit. Gen3Map.emit puts those cells over the game's layout each time
--- the game swaps it in. No layout of the game's is shipped.
--- Events of its own: a character, sign or trigger of the map can be set to
--- "only with <this layout>" (Edit Event, or placed while the layout is shown
--- over the map). The row keeps the layout's number in `altLayout`; in the game
--- such rows are on the map only while that layout is swapped in.
+-- In the editor one is a map of its own, "<map>__ALT<number>": MAPS > (the
+-- map) > its button opens it in the Map Builder like any other map (tiles,
+-- collision, characters, signs, triggers, exits).
+-- It is not a map in the game, so it is never built as one:
+--   * while it is open it sits in project.maps / project.layeredMaps; a build
+--     first moves it to project.gen3AltMaps (checkIn), and the Map Builder
+--     takes it back when it is looked at again (open);
+--   * build() turns its tiles into single cells in project.gen3Terrain (put
+--     over the game's layout each time the game swaps it in) and lists its
+--     events in project.gen3AltBuild;
+--   * Gen3.emit adds those events to the host map's own lists (mergedMaps),
+--     and in the game they are on the map only while the layout is in.
+-- No layout of the game's is shipped.
 local M={}
 local ROOT="data/generated/gba/native/"
 local NAMES={ROUTE130="Mirage Island"}
@@ -121,90 +125,249 @@ function M.edited(project)
   end
   return out
 end
---- The layout number an event belongs to, or nil when it is always on the map.
-function M.eventAlt(S,mapId,event)
-  local n=type(event)=="table" and tonumber(event.altLayout)
-  if not n then return nil end
-  for _,alt in ipairs(M.forMap(S,mapId)) do if alt.n==n then return n end end
-end
---- The layout shown over a map in the Map Builder, or nil.
-function M.shown(S,mapId)
-  local n=S.g3ShowAlt and S.g3ShowAlt[mapId]
-  if not n then return nil end
-  for _,alt in ipairs(M.forMap(S,mapId)) do if alt.n==n then return n,alt end end
-end
-function M.show(S,mapId,n)
-  S.g3ShowAlt=S.g3ShowAlt or {}
-  S.g3ShowAlt[mapId]=n or nil
-  S._g3AltOverlay=nil
-end
---- The cells to draw over a Map Builder map while one of its layouts is shown:
--- { [cell index] = {source=,tile=} } for the cells that differ, or nil.
-function M.overlay(S,source)
-  local id=source and source.id
-  local n=id and M.shown(S,id)
-  if not n then return nil end
-  local now=math.floor(love.timer.getTime()*2)
-  local cache=S._g3AltOverlay
-  if cache and cache.id==id and cache.n==n and cache.at==now then return cache.cells end
-  local altId=M.id(id,n)
-  local layout=M.layout(S.data,altId)
-  local ground=source.layers and source.layers[1]
-  if not layout or not ground or layout.width~=source.cellWidth or layout.height~=source.cellHeight then return nil end
-  local cells={}
-  local fallback=require("LayeredMap").runtimeSourceId(layout.pair)
-  local Map=require("Gen3Map")
-  for y=0,layout.height-1 do for x=0,layout.width-1 do
-    local i=y*layout.width+x+1
-    local c=Map.cell(S.project,altId,layout,x,y)
-    local ref=ground.cells[i]
-    if c and (not ref or ref.tile~=c.mid) then cells[i]={source=ref and ref.source or fallback,tile=c.mid} end
-  end end
-  S._g3AltOverlay={id=id,n=n,at=now,cells=cells}
-  return cells
-end
---- Before a build: an event that names a layout its map does not have (copied
--- from another map) is always on the map again.
-function M.clean(S)
-  for mapId,map in pairs(S.project.maps or {}) do
-    if type(map)=="table" then
-      for _,kind in ipairs({"objects","signs","bgEvents","coordEvents"}) do
-        for _,row in ipairs(map[kind] or {}) do
-          if type(row)=="table" and row.altLayout~=nil and not M.eventAlt(S,mapId,row) then row.altLayout=nil end
-        end
-      end
+local function copy(v) return require("src.mods.Merge").deepCopy(v) end
+-- Characters of such a map get local ids from here up, clear of the host map's.
+M.LOCAL_BASE=100
+--- The Map Builder's records for these maps (called from Gen3Workspace.prepare).
+function M.register(S)
+  local data=S.data
+  if type(data)~="table" or not data._editorMaps or data._gen3AltRegistered then return end
+  data._gen3AltRegistered=true
+  for _,alt in ipairs(M.all(S)) do
+    local layout=M.layout(data,alt.id)
+    if layout and not data._editorMaps[alt.id] then
+      data._editorMaps[alt.id]={id=alt.id,name=alt.label,label=alt.label,
+        _gen3Width=layout.width,_gen3Height=layout.height,width=layout.width/2,height=layout.height/2,
+        tileset=layout.pair,pair=layout.pair,blocks={},signs={},bgEvents={},objects={},warps={},coordEvents={},connections={},
+        trueColor=true,_gen3Native=true,_gen3Alt=true}
     end
   end
 end
---- For the built mod: which events of which map belong to which layout.
--- { [map] = { [number] = { objects={[localId]=1}, signs={[y*1024+x]=1}, coordEvents={[y*1024+x]=1} } } }
-function M.events(project)
-  local out={}
-  for mapId,map in pairs(project.maps or {}) do
-    if type(map)=="table" and not M.parse(mapId) then
-      local function spec(n)
-        out[mapId]=out[mapId] or {}
-        out[mapId][n]=out[mapId][n] or {objects={},signs={},coordEvents={}}
-        return out[mapId][n]
+--- Bring a kept map back among the project's maps. True when it did.
+function M.open(S,id)
+  local p=S.project
+  if not (p and M.parse(id)) then return false end
+  local kept=p.gen3AltMaps and p.gen3AltMaps[id]
+  if not kept or (p.maps and p.maps[id]) then return false end
+  p.maps=p.maps or {};p.layeredMaps=p.layeredMaps or {}
+  p.maps[id]=kept.map;p.layeredMaps[id]=kept.source
+  p.gen3AltMaps[id]=nil
+  return true
+end
+--- Before a build: these are not maps of the game, so they leave the project's maps.
+function M.checkIn(S)
+  local p=S.project
+  local ids={}
+  for id in pairs(p.maps or {}) do if M.parse(id) then ids[id]=true end end
+  for id in pairs(p.layeredMaps or {}) do if M.parse(id) then ids[id]=true end end
+  for id in pairs(ids) do
+    p.gen3AltMaps=p.gen3AltMaps or {}
+    p.gen3AltMaps[id]={map=(p.maps or {})[id],source=(p.layeredMaps or {})[id]}
+    -- the Map Builder also shows the open map through the game data
+    local live=S.data and S.data.maps
+    if live and p.maps and live[id]~=nil and live[id]==p.maps[id] then live[id]=nil end
+    if p.maps then p.maps[id]=nil end
+    if p.layeredMaps then p.layeredMaps[id]=nil end
+    for _,bag in ipairs({(p.gen3 or {}).maps or false,(p.gen3Exact or {}).maps or false,(p.gen3Modes or {}).maps or false,p.gen3WorkspaceMaps or false}) do
+      if bag then bag[id]=nil end
+    end
+  end
+end
+--- While one is open: its characters keep local ids clear of the host map's.
+function M.tend(S,id)
+  local map=S.project and S.project.maps and S.project.maps[id]
+  if type(map)~="table" or not M.parse(id) then return end
+  local top=M.LOCAL_BASE
+  for _,row in ipairs(map.objects or {}) do
+    local lid=type(row)=="table" and tonumber(row.localId or row.index)
+    if lid and lid>top then top=lid end
+  end
+  for _,row in ipairs(map.objects or {}) do
+    if type(row)=="table" and (tonumber(row.localId or row.index) or 0)<=M.LOCAL_BASE then
+      top=top+1;row.localId=top;row.index=top
+    end
+  end
+end
+local EVENT_KEYS={"objects","bgEvents","coordEvents","warps"}
+local function cleanRow(row)
+  local c=copy(row)
+  for k in pairs(c) do if type(k)=="string" and k:sub(1,1)=="_" then c[k]=nil end end
+  c.touchScriptKey=nil
+  if c.trigger=="player_touch" then c.trigger=nil end
+  return c
+end
+--- During a build (Gen3Workspace.compile, after the exits are numbered):
+-- tiles -> project.gen3Terrain, events -> project.gen3AltBuild.
+-- index: exit id -> its number on its own map; byMap: map -> its exits.
+-- Returns a note for the status line when something could not be built.
+function M.build(S,index,byMap)
+  local p=S.project
+  p.gen3AltBuild=nil
+  if not next(p.gen3AltMaps or {}) then return nil end
+  local L=require("LayeredMap")
+  local Coll=require("Gen3Collision")
+  local editorMaps=require("Generation").dataMaps(S)
+  local ids={}
+  for id in pairs(p.gen3AltMaps) do ids[#ids+1]=id end
+  table.sort(ids)
+  local out,notes={},{}
+  local function hostEntry(host)
+    local entry=out[host]
+    if not entry then
+      local rec=((p.gen3 or {}).maps or {})[host]
+      local native=editorMaps[host] or {}
+      entry={base={},add={objects={},bgEvents={},coordEvents={},warps={}},spec={},count={},ids={}}
+      for _,key in ipairs(EVENT_KEYS) do
+        local list=rec and rec[key]
+        if list==nil then
+          list=native[key] or (key=="bgEvents" and native.signs) or {}
+          entry.base[key]=copy(list)
+        end
+        entry.count[key]=#list
+        if key=="objects" then
+          for i,row in ipairs(list) do if type(row)=="table" then entry.ids[tonumber(row.localId or row.index) or i]=true end end
+        end
       end
-      local owners={}
-      for index,row in ipairs(map.objects or {}) do
-        local n=type(row)=="table" and tonumber(row.altLayout)
-        local lid=n and tonumber(row.localId or row.index)
-        if lid then spec(n).objects[lid]=1;owners["objects/"..tostring(row.localId or index)]=n end
+      out[host]=entry
+    end
+    return entry
+  end
+  -- the number each of their exits gets on the host map
+  local exitNumber,exitHost={},{}
+  for _,id in ipairs(ids) do
+    local host=M.parse(id)
+    if M.layout(S.data,id) then
+      local entry=hostEntry(host)
+      entry.exits=entry.exits or 0
+      for _,node in ipairs(L.nodesForMap(p,id)) do
+        entry.exits=entry.exits+1
+        exitNumber[node.id]=entry.count.warps+entry.exits;exitHost[node.id]=host
       end
-      for index,row in ipairs(map.signs or map.bgEvents or {}) do
-        local n=type(row)=="table" and tonumber(row.altLayout)
-        if n and tonumber(row.x) and tonumber(row.y) then
-          spec(n).signs[row.y*1024+row.x]=1;owners["signs/"..tostring(row.localId or index)]=n
+    end
+  end
+  for _,id in ipairs(ids) do
+    local host,n=M.parse(id)
+    local layout=M.layout(S.data,id)
+    local kept=p.gen3AltMaps[id]
+    local map,source=kept.map,kept.source
+    if layout and type(map)=="table" then
+      local label=M.label(S,id) or id
+      -- tiles, collision and height: what differs from the game's layout
+      if type(source)=="table" then
+        if source.cellWidth==layout.width and source.cellHeight==layout.height then
+          local own=L.runtimeSourceId(layout.pair)
+          local edits,foreign={},0
+          for i=1,layout.width*layout.height do
+            local x,y=(i-1)%layout.width,math.floor((i-1)/layout.width)
+            local base=layout:cellAt(x,y)
+            local mid,top=base.mid,nil
+            for _,layer in ipairs(source.layers or {}) do
+              local ref=layer.export~=false and (layer.cells or {})[i]
+              if ref then top=ref end
+            end
+            if top then
+              if top.source==own and tonumber(top.tile) then mid=top.tile else foreign=foreign+1 end
+            end
+            local mode=(source.collision or {})[i] or "solid"
+            local coll=Coll.resolve(mode,(source.gen3Collision or {})[i],0)
+            local elev=(source.gen3Elevation or {})[i] or (mode=="water" and 0 or 3)
+            if mid~=base.mid or coll~=base.coll or elev~=base.elev then edits[y*1024+x]={mid=mid,coll=coll,elev=elev} end
+          end
+          p.gen3Terrain=p.gen3Terrain or {}
+          p.gen3Terrain[id]=next(edits) and edits or nil
+          if foreign>0 then notes[#notes+1]=label..": "..foreign.." tiles from another tileset were left as the game has them" end
+        else
+          notes[#notes+1]=label.." must stay the size of its map; its tiles were not built"
+        end
+      end
+      -- events
+      local entry=hostEntry(host)
+      local spec=entry.spec[n] or {objects={},signs={},coordEvents={},warps={}}
+      entry.spec[n]=spec
+      for _,row in ipairs(map.objects or {}) do
+        if type(row)=="table" then
+          local c=cleanRow(row)
+          local lid=tonumber(c.localId or c.index)
+          if not lid or entry.ids[lid] then
+            lid=M.LOCAL_BASE
+            repeat lid=lid+1 until not entry.ids[lid]
+            notes[#notes+1]=label..": a character's number was already taken on the map and was changed to "..lid
+            c.localId=lid;c.index=lid
+          end
+          entry.ids[lid]=true
+          entry.add.objects[#entry.add.objects+1]=c;spec.objects[lid]=1
+        end
+      end
+      for _,row in ipairs(map.signs or map.bgEvents or {}) do
+        if type(row)=="table" and tonumber(row.x) and tonumber(row.y) then
+          entry.add.bgEvents[#entry.add.bgEvents+1]=cleanRow(row);spec.signs[row.y*1024+row.x]=1
         end
       end
       for _,row in ipairs(map.coordEvents or {}) do
         if type(row)=="table" and tonumber(row.x) and tonumber(row.y) then
-          -- a trigger made for a character or sign (walk-up tiles, touch) goes with its owner
-          local n=tonumber(row.altLayout) or owners[row._editorSpotOwner or false] or owners[row._editorTriggerOwner or false]
-          if n then spec(n).coordEvents[row.y*1024+row.x]=1 end
+          entry.add.coordEvents[#entry.add.coordEvents+1]=cleanRow(row);spec.coordEvents[row.y*1024+row.x]=1
         end
+      end
+      for _,node in ipairs(L.nodesForMap(p,id)) do
+        local target=node.targetNode and p.mapWarpNodes and p.mapWarpNodes[node.targetNode]
+        local destMap=target and target.map or node.targetMap
+        local destWarp=target and index[node.targetNode] or node.targetIndex
+        if target and exitNumber[node.targetNode] then destMap,destWarp=exitHost[node.targetNode],exitNumber[node.targetNode] end
+        entry.add.warps[#entry.add.warps+1]={x=node.x,y=node.y,destMap=destMap,destWarp=destWarp,disabled=node.active==false}
+        if tonumber(node.x) and tonumber(node.y) then spec.warps[node.y*1024+node.x]=1 end
+      end
+    end
+  end
+  -- exits of ordinary maps that lead onto one of these
+  for mapId,rows in pairs(byMap or {}) do
+    local built=((p.gen3 or {}).maps or {})[mapId]
+    for i,node in ipairs(rows) do
+      local number=node.targetNode and exitNumber[node.targetNode]
+      if number and built and built.warps and built.warps[i] then
+        built.warps[i].destMap=exitHost[node.targetNode];built.warps[i].destWarp=number
+      end
+    end
+  end
+  local build={}
+  for host,entry in pairs(out) do
+    local any=false
+    for _,key in ipairs(EVENT_KEYS) do if entry.add[key][1] then any=true end end
+    if any then build[host]={base=entry.base,add=entry.add,spec=entry.spec} end
+  end
+  p.gen3AltBuild=next(build) and build or nil
+  return notes[1] and table.concat(notes,"; ") or nil
+end
+--- For Gen3.emit: the map records with those events added to their host maps.
+-- Returns the records to write and the ids that must replace their lists whole.
+function M.mergedMaps(project,records)
+  local build=project.gen3AltBuild
+  if type(build)~="table" or not next(build) then return records,{} end
+  local out,exact={},{}
+  for id,rec in pairs(records) do out[id]=rec end
+  for host,entry in pairs(build) do
+    local rec={}
+    for k,v in pairs(records[host] or {}) do rec[k]=v end
+    for _,key in ipairs(EVENT_KEYS) do
+      local add=entry.add[key] or {}
+      if add[1] then
+        local list={}
+        for _,row in ipairs(rec[key] or entry.base[key] or {}) do list[#list+1]=row end
+        for _,row in ipairs(add) do list[#list+1]=row end
+        rec[key]=list
+      end
+    end
+    out[host]=rec;exact[host]=true
+  end
+  return out,exact
+end
+--- For the built mod: which events of which map are only there with which layout.
+-- { [map] = { [number] = { objects={[localId]=1}, signs={[y*1024+x]=1}, coordEvents={...}, warps={...} } } }
+function M.events(project)
+  local out={}
+  for host,entry in pairs(project.gen3AltBuild or {}) do
+    for n,spec in pairs(entry.spec or {}) do
+      if next(spec.objects) or next(spec.signs) or next(spec.coordEvents) or next(spec.warps or {}) then
+        out[host]=out[host] or {};out[host][n]=spec
       end
     end
   end
@@ -242,7 +405,7 @@ M.RUNTIME=[[  if next(altLayouts) or next(altEvents) then
     end
     -- Events that belong to another layout are taken off their map, and put
     -- back while that layout is in.
-    local KINDS={objects="objects",objectEvents="objects",bgEvents="signs",coordEvents="coordEvents"}
+    local KINDS={objects="objects",objectEvents="objects",bgEvents="signs",coordEvents="coordEvents",warps="warps",warpEvents="warps"}
     local held,ready,pending={},{},0
     for _ in pairs(altEvents) do pending=pending+1 end
     local function lists(mapId,def)
@@ -263,7 +426,7 @@ M.RUNTIME=[[  if next(altLayouts) or next(altEvents) then
     local function belongs(kind,row,spec)
       if kind=="objects" then return spec.objects[tonumber(row.localId or row.index) or false] end
       local x,y=tonumber(row.x),tonumber(row.y)
-      return x and y and spec[kind][y*1024+x]
+      return x and y and spec[kind] and spec[kind][y*1024+x]
     end
     -- shown: the layout number that is in on this map now, or nil
     local function setEvents(mapId,def,shown)
@@ -311,6 +474,8 @@ M.RUNTIME=[[  if next(altLayouts) or next(altEvents) then
         and Field._overrideLayouts and Field._overrideLayouts[mapId]==layout
       if not ready[mapId] then pending=pending-1 end
       setEvents(mapId,def,isIn and number or nil)
+      local okC,Collision=pcall(require,"src.core.game3.collision")
+      if okC and type(Collision)=="table" and Collision.bindMap then pcall(Collision.bindMap,game,mapId,def) end
       local okO,Objects=pcall(require,"src.core.game3.objects")
       if okO and type(Objects)=="table" and Objects._mapId==mapId and Objects.loadMap then
         pcall(Objects.loadMap,game,mapId,def)
