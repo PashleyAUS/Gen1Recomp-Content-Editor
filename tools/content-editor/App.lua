@@ -693,6 +693,15 @@ function App.openMod(path)
   if require("Generation").isGen3(S) then
     S.project.game = S.version
     App.reloadData({version=S.version})
+    -- A project made on another build of Ruby / Sapphire names scripts this
+    -- game does not have: its names are carried over to this machine's build.
+    local okR, noteR = pcall(function() return require("Gen3RevKeys").adopt(S) end)
+    if okR and noteR then
+      App.reloadData({version=S.version})
+      say(noteR)
+    elseif not okR then
+      print("[Gen3RevKeys] " .. tostring(noteR))
+    end
   end
   S._liveTilesets = nil
   S.browseModId = (manifest and manifest.id) or path:match("[/\\]([^/\\]+)$") or S.browseModId

@@ -534,6 +534,12 @@ function ModIO.save(modDir, project, version)
     end
   end
   local generated = ModWriter.emitMain(project, ModIO._emitBaseData, derivedModId)
+  -- Ruby / Sapphire builds name the game's scripts differently: the mod is
+  -- written to find the player's build when the game starts (Gen3RevKeys).
+  do
+    local okR, portable = pcall(function() return (require("Gen3RevKeys").portable(generated, project)) end)
+    if okR and type(portable) == "string" then generated = portable end
+  end
   if keepMain then
     local applyPath = join(modDir, "editor_apply.lua")
     local af, aerr = io.open(applyPath, "wb")
