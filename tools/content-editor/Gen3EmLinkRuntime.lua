@@ -1122,6 +1122,10 @@ function M.install(mod,cfg)
               end
             end)
           end
+          if St.audio then
+            local okA,whyA=pcall(St.audio,want and true or false)
+            if not okA then log("sound pack: "..tostring(whyA)) end
+          end
           if want and St.pureWrap then
             local okW,whyW=pcall(St.pureWrap)
             if not okW then log("Emerald's own screens: "..tostring(whyW)) end
@@ -1993,6 +1997,173 @@ function M.install(mod,cfg)
           end
         end
       end
+      -- Sounds. The game plays from its own sound pack all the time, also in
+      -- here, but Emerald's scripts and battles name songs by Emerald's
+      -- numbers, and from the battle themes on the two games number them
+      -- differently (Emerald's 476, the trainer battle theme, is nothing in
+      -- this game; its 457, the Frontier's theme, is this game's wild battle
+      -- theme). So while Emerald is on, a song is found by its name in the
+      -- game's own list. Songs only Emerald has get the nearest of the
+      -- game's own (the Battle Tower theme for the facilities), and sound
+      -- effects only Emerald has stay silent rather than play another.
+      do
+        local Audio=engine("src.core.game3.audio")
+        local Song=engine("src.core.game3.song_ids")
+        if Audio and Song and type(Song.forVersion)=="function" and not Audio._editorEmScope then
+          Audio._editorEmScope=true
+          local STAND={
+            MUS_B_FRONTIER="MUS_B_TOWER",MUS_B_TOWER_RS="MUS_B_TOWER",MUS_B_DOME="MUS_B_TOWER",MUS_B_DOME_LOBBY="MUS_B_TOWER",
+            MUS_B_FACTORY="MUS_B_TOWER",MUS_B_PALACE="MUS_B_TOWER",MUS_B_PIKE="MUS_B_TOWER",MUS_B_PYRAMID="MUS_B_TOWER",
+            MUS_B_PYRAMID_TOP="MUS_B_TOWER",MUS_B_ARENA="MUS_B_TOWER",MUS_VS_FRONTIER_BRAIN="MUS_VS_ELITE_FOUR",
+            MUS_OBTAIN_B_POINTS="MUS_OBTAIN_ITEM",MUS_OBTAIN_SYMBOL="MUS_OBTAIN_BADGE",MUS_VS_RAYQUAZA="MUS_VS_KYOGRE_GROUDON",
+          }
+          local lists
+          local function tables()
+            if lists~=nil then return lists or nil end
+            lists=false
+            local okE,E=pcall(Song.forVersion,EM)
+            local okH,H=pcall(Song.forVersion,GV.get())
+            if not (okE and okH and type(E)=="table" and type(H)=="table") then return nil end
+            local byNum,names={},{}
+            for k,v in pairs(H) do names[k]=v end
+            for k,v in pairs(E) do
+              if type(k)=="string" and type(v)=="number" then
+                byNum[v]=k
+                if names[k]==nil then
+                  local stand=STAND[k] and H[STAND[k]]
+                  -- (a name the game does not have: its stand-in, else no song)
+                  names[k]=stand or false
+                end
+              end
+            end
+            lists={byNum=byNum,names=names,host=H}
+            return lists
+          end
+          -- the game's own number for what Emerald calls `id`; false: none
+          local function own(id)
+            local t=tables()
+            if not t then return id end
+            local name
+            if type(id)=="string" and not tonumber(id) then
+              -- (names the game has are left to the game, as always)
+              if t.host[id]~=nil or t.names[id]==nil then return id end
+              name=id
+            else
+              local n=tonumber(id)
+              name=n and t.byNum[n]
+              if not name then return id end
+            end
+            local to=t.names[name]
+            if to==nil then return id end
+            return to
+          end
+          St.ownSong=own
+          -- Emerald's sound pack in place of the game's own, for as long as
+          -- Emerald is on: what the game lacks (the Frontier's music, its
+          -- jingles, 22 sound effects) is then simply there, under Emerald's
+          -- numbers. The pack is read from the Emerald import by its full
+          -- path; the music player's own thread is told the same path. If the
+          -- import's pack cannot be read that way, nothing is swapped and
+          -- the stand-ins below are used instead.
+          local EMROOT=GV.cachePrefix(EM).."data/generated/gba/audio"
+          local emCache={read=function(_,rel)
+            local C=engine("src.import.CacheFs")
+            if not C then return nil end
+            local was=C._editorEmRaw
+            C._editorEmRaw=true
+            local okR,bytes=pcall(C.readAt,rel)
+            C._editorEmRaw=was
+            return okR and bytes or nil
+          end,exists=function(self,rel) return self:read(rel)~=nil end,write=function() return false end}
+          local emPack,hostAudio
+          local function tell(root)
+            local ch=Audio._cmdCh
+            local Mix=engine("src.core.game3.m4a_mix")
+            if ch and type(ch.push)=="function" then
+              ch:push({cmd="install",root=root,prefix=nil,sampleRate=Mix and Mix.SAMPLE_RATE or nil})
+            end
+          end
+          local function fresh2(root)
+            if type(Audio._seRawClear)=="function" then pcall(Audio._seRawClear) end
+            if Audio._fanfareRoot~=root then
+              Audio._fanfareSd,Audio._fanfareSrc,Audio._fanfareRoot={},{},root
+            end
+          end
+          St.audioAgain=function() emPack=nil end
+          St.audio=function(on)
+            if (St.emAudio or false)==on then return end
+            if on then
+              if emPack==nil then
+                emPack=false
+                local Player=engine("src.core.game3.m4a_player")
+                local Worker=engine("src.core.WorkerFs")
+                -- (can the music player's thread read it by this path?)
+                local okW,seen=false,nil
+                if Worker and type(Worker.read)=="function" then okW,seen=pcall(Worker.read,nil,EMROOT.."/index.lua") end
+                if not okW or type(seen)~="string" or seen=="" then
+                  log("Emerald's sound pack cannot be read by its path: the game's own sounds stand in")
+                elseif Player and type(Player.loadPack)=="function" then
+                  local okP,pack=pcall(Player.loadPack,emCache,EMROOT)
+                  if okP and type(pack)=="table" then emPack=pack
+                  else log("Emerald's sound pack did not load: "..tostring(pack)) end
+                end
+              end
+              if not emPack or not Audio._pack then return end
+              hostAudio={pack=Audio._pack,meta=Audio._meta,cache=Audio._cache,root=Audio._root}
+              Audio._pack,Audio._meta,Audio._cache,Audio._root=emPack,emPack.index,emCache,EMROOT
+              fresh2(EMROOT)
+              tell(EMROOT)
+              St.emAudio=true
+              log("Emerald's sound pack is in use")
+            else
+              if hostAudio then
+                Audio._pack,Audio._meta,Audio._cache,Audio._root=hostAudio.pack,hostAudio.meta,hostAudio.cache,hostAudio.root
+                fresh2(hostAudio.root)
+                tell(hostAudio.root)
+                hostAudio=nil
+              end
+              St.emAudio=false
+            end
+          end
+          local songs=Audio.songs
+          if type(songs)=="function" then
+            Audio.songs=function(...)
+              if not St.emAudio and St.active and St.active() then
+                local t=tables()
+                if t then
+                  if not t.view then
+                    t.view={}
+                    for k,v in pairs(t.names) do if v~=false then t.view[k]=v end end
+                  end
+                  return t.view
+                end
+              end
+              return songs(...)
+            end
+          end
+          for _,name in ipairs({"playSe","playSong","playFanfare","playMapSong","setMapSong","fadeOutAndPlay","changeMusicTo","fadeInBgm","setSavedSong","resolveSong"}) do
+            local fn=rawget(Audio,name)
+            if type(fn)=="function" then
+              Audio[name]=function(id,...)
+                if id~=nil and not St.emAudio and St.active and St.active() then
+                  local to=own(id)
+                  if to==false then
+                    if not (St.mute or {})[tostring(id)] then
+                      St.mute=St.mute or {}
+                      St.mute[tostring(id)]=true
+                      log("sound "..tostring(id).." is Emerald's only: not played")
+                    end
+                    if name=="resolveSong" then return nil end
+                    return false
+                  end
+                  id=to
+                end
+                return fn(id,...)
+              end
+            end
+          end
+        end
+      end
       -- Emerald's map numbers while Emerald is on
       hook(MapCatalog,"mapIdFor","editor.gen3.emscope.mapid",function(proceed,group,num,...)
         if active() then
@@ -2091,6 +2262,9 @@ function M.install(mod,cfg)
         local n=0
         for id,eid in pairs(St.maps) do
           local def,e=maps[id],rawget(b.events,eid)
+          -- (the place's own song, by Emerald's number: see "Sounds")
+          local song=type(cfg.scope.music)=="table" and tonumber(cfg.scope.music[id])
+          if def and song then def.music=song end
           if def and type(e)=="table" then
             local objs={}
             for i,row in ipairs(e.objects or {}) do

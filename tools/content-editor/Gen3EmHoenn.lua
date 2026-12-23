@@ -1188,7 +1188,7 @@ function M.emit(project, encode, out)
   -- ({ map = Emerald's map }), and the other maps Emerald's scripts may name
   local scope
   if M.challengesOn(project) then
-    local maps, also = {}, {}
+    local maps, also, music = {}, {}, {}
     local function eidOf(id)
       local spec = (project.gen3MapLayouts or {})[id]
       local source = spec and spec.emHoenn and type(spec.source) == "string" and spec.source or nil
@@ -1196,13 +1196,18 @@ function M.emit(project, encode, out)
     end
     for id in pairs(project.gen3EmHoennNew or {}) do
       local eid = eidOf(id)
-      if eid and M.scoped(M.nameOf(eid)) then maps[id] = eid elseif eid then also[eid] = id end
+      if eid and M.scoped(M.nameOf(eid)) then
+        maps[id] = eid
+        -- the place's own song, by Emerald's number (played from Emerald's
+        -- sound pack, which is in use on these maps)
+        music[id] = tonumber((Em().header(eid) or {}).music)
+      elseif eid then also[eid] = id end
     end
     for id, rec in pairs(project.gen3EmHoennMaps or {}) do
       local eid = rec.rebuilt and eidOf(id)
       if eid then also[eid] = id end
     end
-    if next(maps) ~= nil then scope = { maps = maps, also = also } end
+    if next(maps) ~= nil then scope = { maps = maps, also = also, music = music } end
   end
   out[#out + 1] = "local emLink=(function()\n" .. assert(love.filesystem.read("tools/content-editor/Gen3EmLinkRuntime.lua"),
     "Gen3EmLinkRuntime.lua missing") .. "\nend)()\nemLink.install(mod," .. encode({ message = M.MESSAGE, host = "rse",
