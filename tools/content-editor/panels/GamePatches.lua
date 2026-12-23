@@ -795,6 +795,13 @@ M.PATCHES = {
           off = "Challenges off: the Frontier's buildings have their everyday people only" },
       }
       out[#out + 1] = {
+        id = "emmodmons", title = "Added Pokemon in the Frontier", subtitle = "Pokemon a mod has added get a Battle Frontier set and turn up in trainers' teams and the Factory's rentals",
+        isOn = function(S) return require("Gen3EmHoenn").modMonsOn(S.project) end,
+        setOn = function(S, on) return require("Gen3EmHoenn").setModMons(S, on) end,
+        status = { on = "Added Pokemon on: about one Pokemon in six in the Frontier is one a mod added, among those of its strength",
+          off = "Added Pokemon off: the Frontier uses Emerald's own Pokemon only" },
+      }
+      out[#out + 1] = {
         id = "emtower", title = "Emerald's Battle Tower", subtitle = "Emerald's tower lobby behind the Frontier's tower door, instead of the game's own Battle Tower",
         isOn = function(S) return require("Gen3EmHoenn").emTowerOn(S.project) end,
         setOn = function(S, on)

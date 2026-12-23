@@ -551,7 +551,7 @@ function M.install(mod,cfg)
       local items=Marts.itemsFor
       Marts.itemsFor=function(...) return Runtime.call("editor.gen3.emlink.mart",items,...) end
     end
-    local EM_ONLY_GFX={[41]=true,[70]=true,[71]=true,[73]=true,[207]=true}
+    local EM_ONLY_GFX={[41]=true,[70]=true,[71]=true,[73]=true} -- (207 is Rayquaza in both: the game's own)
     mod.hooks:wrap("editor.gen3.emlink.gfx",function(proceed,obj,...)
       local em=type(obj)=="table" and tonumber(obj.emGfx)
       if em then return EMGFX+em end
@@ -1093,23 +1093,35 @@ function M.install(mod,cfg)
             if not okA then log(what..": "..tostring(whyA)) end
           end
           local function reinstall(m) if type(m.install)=="function" then m.install(Dataset and Dataset.cache and Dataset.cache() or nil) end end
-          art("party screen art","src.ui.game3.party_chrome",reinstall)
-          art("bag art","src.ui.game3.bag_chrome",reinstall)
-          art("summary art","src.ui.game3.summary_chrome",reinstall)
-          art("shop art","src.ui.game3.shop_chrome",reinstall)
+          -- (The bag, party, summary, shop and Pokedex art and the Pokemon
+          -- data are the game's own on both sides of the door, so they are
+          -- left as they are. Loading the Pokemon data again here dropped
+          -- what a mod had added to it -- its own Pokemon -- for as long as
+          -- the reload took to put it back, and a party holding one could
+          -- then stop the map from loading.)
           art("battle intro art","src.ui.game3.battle_transition_chrome",reinstall)
-          art("pokemon pictures","src.core.game3.pokemon",reinstall)
-          art("pokedex art","src.ui.game3.pokedex_chrome",function(m) m._installed=nil end)
           -- (message boxes and fonts follow the session's game by themselves)
           art("scene art","src.ui.game3.rse.scene_kit",function(m) if m.resetCaches then m.resetCaches() end end)
           art("scene art","src.ui.game3.rse.gc_kit",function(m) if m.resetCaches then m.resetCaches() end end)
-          art("berry pouch art","src.ui.game3.berry_pouch_chrome",function(m) m._cache=nil end)
-          art("tm case art","src.ui.game3.tm_case_chrome",function(m) m._cache=nil end)
           -- Trainers: the list (which picture and class name a Frontier
           -- trainer's class has) and the pictures are kept once loaded, by
           -- number, and the two games number them differently.
           art("trainer list","src.core.game3.scripting.trainers",function(m) m._pack=nil end)
           art("trainer pictures","src.core.game3.trainer_pic",function(m) if m.install then m.install(nil) end end)
+          -- The Frontier Pass is handed over in the Reception Gate, which a
+          -- player who flies in never walks through: entering any other
+          -- building of the Frontier without it, it is theirs (the scene in
+          -- the gate still plays on a first visit there).
+          if want and not tostring(mapId):find("RECEPTION_GATE",1,true) then
+            pcall(function()
+              local id=Flags.forVersion(EM).IDS.FLAG_SYS_FRONTIER_PASS
+              local sNow=session()
+              if id and sNow and type(sNow.flags)=="table" and not (sNow.flags[id] or sNow.flags[tostring(id)]) then
+                sNow.flags[tostring(id)]=true
+                log("the Frontier Pass was handed over on entering "..tostring(mapId))
+              end
+            end)
+          end
           if want and St.pureWrap then
             local okW,whyW=pcall(St.pureWrap)
             if not okW then log("Emerald's own screens: "..tostring(whyW)) end
@@ -1129,7 +1141,9 @@ function M.install(mod,cfg)
       end
       hook(Space,"activate","editor.gen3.emscope.activate",function(proceed,mod2,mapId,...)
         St.game=St.game or (select(1,...))
-        switch(mod2,mapId)
+        -- (nothing here may stop a map from loading)
+        local okW,whyW=pcall(switch,mod2,mapId)
+        if not okW then log("the switch at "..tostring(mapId).." stopped: "..tostring(whyW)) end
         return proceed(mod2,mapId,...)
       end)
       -- a script that carries on across a warp: only inside one view
@@ -1166,6 +1180,16 @@ function M.install(mod,cfg)
         GV._editorEmScope=true
         local cachePrefix=GV.cachePrefix
         GV.cachePrefix=function(id,...)
+          -- While this file reads the Emerald import itself, the running
+          -- game's folder is named as the game's own. The editor's own
+          -- art (a mod's added sprites, numbered after the game's) answers
+          -- any read under the running game's folder by its number: with
+          -- Emerald's folder named, a mod's sprite 219 answered for
+          -- Emerald's 219, and Scott was drawn as the mod's Deoxys.
+          if id==nil then
+            local C=engine("src.import.CacheFs")
+            if C and C._editorEmRaw then return cachePrefix(GV.get()) end
+          end
           if id==nil and St.active and St.active() then return cachePrefix(EM) end
           return cachePrefix(id,...)
         end
@@ -1558,7 +1582,7 @@ function M.install(mod,cfg)
       local FD=engine("src.core.game3.rse.frontier.trainers")
       local Factory=engine("src.core.game3.rse.frontier.factory")
       local Mon=engine("src.core.game3.pokemon")
-      if cfg.scope.mods~=false and FD and Mon and type(FD.pack)=="function" and not FD._editorEmMods then
+      if cfg.modMons~=false and FD and Mon and type(FD.pack)=="function" and not FD._editorEmMods then
         FD._editorEmMods=true
         local STATS={"hp","atk","def","spe","spa","spd"}
         local function total(sp)
@@ -1783,6 +1807,91 @@ function M.install(mod,cfg)
             local roll=Rng.Random()%(size+weight)
             if roll<size then return id end
             return fit[(roll-size)%#fit+1]
+          end
+        end
+        -- The game's own Battle Tower (Ruby / Sapphire's, behind the tower
+        -- door or with the Frontier off) builds a trainer's three Pokemon
+        -- from a stretch of its own list, by how far the challenge is. Each
+        -- of the three is, about one time in six, an added Pokemon of about
+        -- the strength of that stretch instead.
+        local Tower=engine("src.core.game3.rse.battle_tower_rs")
+        if Tower and type(Tower.fillParty)=="function" and type(Tower.state)=="function" and not Tower._editorEmMods then
+          Tower._editorEmMods=true
+          local fill=Tower.fillParty
+          local towerSets
+          local function addedForTower()
+            if towerSets~=nil then return towerSets or nil end
+            towerSets=false
+            local hostRow=Profile and select(2,pcall(Profile.of,GV.get()))
+            local last=type(hostRow)=="table" and type(hostRow.species)=="table" and tonumber(hostRow.species.num) or 412
+            if not Mon._stats and Mon.install then pcall(Mon.install,Mon._cache) end
+            local ids={}
+            for sp in pairs(type(Mon._stats)=="table" and Mon._stats or {}) do
+              if type(sp)=="number" and sp>last then ids[#ids+1]=sp end
+            end
+            table.sort(ids)
+            local list={}
+            for n,sp in ipairs(ids) do
+              local okS,row,bst=pcall(setFor,sp,n,{})
+              if okS and row then row.bst=bst;row.nth=n;list[#list+1]=row end
+            end
+            if #list>0 then towerSets=list end
+            return towerSets or nil
+          end
+          local function mixIn(sess,override,party)
+              local scoped=St.inside and St.inside()
+              if scoped or type(party)~="table" then return end
+              local b,i=Tower.state(sess)
+              local id=math.floor(tonumber(override or b.battleTowerTrainerId) or 0)
+              if id>=100 then return end
+              local list=addedForTower()
+              if not list then return end
+              local Rng=engine("src.core.game3.rng")
+              local data=Tower.pack()
+              local mons=i==1 and data.mons50 or data.mons100
+              if not (Rng and type(mons)=="table") then return end
+              local offsets,ivs={0,30,60,90,120,150,180,200},{6,9,12,15,18,21,31,31}
+              local tier=id<20 and 1 or math.min(8,math.floor(id/10))
+              local pool=id>=80 and 100 or 60
+              local sum,count=0,0
+              for index=offsets[tier],offsets[tier]+pool-1 do
+                local v=mons[index] and total(mons[index].species)
+                if v then sum,count=sum+v,count+1 end
+              end
+              if count==0 then return end
+              local avg=sum/count
+              local fit={}
+              for _,row in ipairs(list) do if math.abs(row.bst-avg)<=60 then fit[#fit+1]=row end end
+              if #fit==0 then return end
+              for slot=1,#party do
+                if Rng.Random()%6==0 then
+                  local row=fit[Rng.Random()%#fit+1]
+                  local taken=false
+                  for k,mon in ipairs(party) do if k~=slot and mon.species==row.species then taken=true end end
+                  if not taken then
+                    local old=party[slot]
+                    local Link=engine("src.core.game3.link.rs")
+                    local mon=FD.createMon(row.species,i==1 and 50 or 100,ivs[tier],Rng.Random32(),
+                      Link and Link.trainerId and Link.trainerId(sess) or 0,{otName=sess.name or sess.playerName,otGender=sess.gender})
+                    local n2=0
+                    for k=0,5 do if bit.band(row.evSpread,2^k)~=0 then n2=n2+1 end end
+                    local ev={}
+                    for k=0,5 do ev[k+1]=n2>0 and bit.band(row.evSpread,2^k)~=0 and math.floor(510/n2)%256 or 0 end
+                    FD.setEvs(mon,ev);FD.setMoves(mon,row.moves)
+                    -- (it carries what the Pokemon it stands in for carried)
+                    FD.setHeldItem(mon,tonumber(old and old.heldItem) or 0)
+                    mon.friendship,mon.happiness=255,255
+                    party[slot]=mon
+                  end
+                end
+              end
+          end
+          St.towerMix=mixIn
+          Tower.fillParty=function(sess,override,...)
+            local party=fill(sess,override,...)
+            local okT,why=pcall(mixIn,sess,override,party)
+            if not okT then log("added Pokemon in the game's own Battle Tower: "..tostring(why)) end
+            return party
           end
         end
       end

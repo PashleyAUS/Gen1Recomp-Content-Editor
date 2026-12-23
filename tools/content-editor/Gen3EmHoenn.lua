@@ -117,6 +117,17 @@ function M.setChallenges(S, on)
   if on then p.gen3EmHoennChallenges = nil else p.gen3EmHoennChallenges = false end
   return true
 end
+--- ... > Added Pokemon in the Frontier: Pokemon a mod has added are given a
+-- Battle Frontier set and offered by trainers and the Factory (and in the
+-- game's own Battle Tower) where Pokemon of their strength are
+-- (Gen3EmLinkRuntime, cfg.modMons). On unless turned off.
+function M.modMonsOn(project) return (project or {}).gen3EmHoennModMons ~= false end
+function M.setModMons(S, on)
+  local p = S.project
+  if M.modMonsOn(p) == (on == true) then return false end
+  if on then p.gen3EmHoennModMons = nil else p.gen3EmHoennModMons = false end
+  return true
+end
 --- The maps that run Emerald's scripts: the Frontier's buildings and rooms.
 -- (not the Pokemon Center's upstairs: its link rooms are not in this game)
 function M.scoped(name)
@@ -146,6 +157,22 @@ local function emWarps()
 end
 function M.reset() M._events, M._warps = nil, nil end
 
+--- Does the game itself have a map of this name? (true / false; nil when
+-- the game's own list cannot be read.)
+-- The editor's loaded maps are not a safe answer: they also hold whatever
+-- other mods in the game's mods folder add, and earlier builds of this very
+-- mod. With one of those loaded, every Emerald-only place (the Battle
+-- Frontier's rooms, Mirage Tower...) looked like a map of the game's own, so
+-- none was added to the mod and the doors of the swapped maps led nowhere.
+function M.gameHas(S, name)
+  if type(name) ~= "string" then return nil end
+  local game = ((S or {}).project or {}).game
+  if game ~= "ruby" and game ~= "sapphire" then game = M.prefix(S) == "RU_" and "ruby" or "sapphire" end
+  local ok, names = pcall(function() return require("src.core.game3.constants").of(game).map_groups.byName end)
+  if not ok or type(names) ~= "table" or next(names) == nil then return nil end
+  return names["MAP_" .. name] ~= nil
+end
+
 --- The maps the switch swaps: a sorted list of { id =, eid =, name = }.
 function M.maps(S)
   local out = {}
@@ -155,7 +182,8 @@ function M.maps(S)
     local name = M.nameOf(id)
     local re = name and M.frontierOn(p) and M.REBUILT[name] or nil
     local em = name and (re and re.em or M.emName(name))
-    if name and M.wanted(name) and not M.DIFFERENT[name] and layouts["EM_" .. em] and not (p.gen3EmHoennNew or {})[id] then
+    if name and M.wanted(name) and not M.DIFFERENT[name] and layouts["EM_" .. em] and not (p.gen3EmHoennNew or {})[id]
+        and M.gameHas(S, name) ~= false then
       out[#out + 1] = { id = id, eid = "EM_" .. em, name = name, rebuilt = re }
     end
   end
@@ -463,9 +491,16 @@ function M.emeraldOnly(S, name)
   -- a Battle Tent: only where the editor's user chose it over the contest hall
   if TENT_TOWN[name] and not M.tentOn(S.project, TENT_TOWN[name]) then return false end
   if M.DIFFERENT[name] then return true end
-  local data = require("Generation").dataMaps(S) or {}
+  -- Free unless the id is taken: by a map of the game's own, or by a map
+  -- this project made itself. What the editor happens to have loaded under
+  -- the id does not count (see M.gameHas).
   local id = M.newId(S, name)
-  return data[id] == nil or ((S.project or {}).gen3EmHoennNew or {})[id] == true
+  local p = S.project or {}
+  if (p.gen3EmHoennNew or {})[id] == true then return true end
+  if (p.maps or {})[id] ~= nil or (p.layeredMaps or {})[id] ~= nil then return false end
+  local has = M.gameHas(S, name)
+  if has == nil then return (require("Generation").dataMaps(S) or {})[id] == nil end
+  return not has
 end
 
 --- The game's map prefix ("RU_" / "SA_").
@@ -1172,7 +1207,7 @@ function M.emit(project, encode, out)
   out[#out + 1] = "local emLink=(function()\n" .. assert(love.filesystem.read("tools/content-editor/Gen3EmLinkRuntime.lua"),
     "Gen3EmLinkRuntime.lua missing") .. "\nend)()\nemLink.install(mod," .. encode({ message = M.MESSAGE, host = "rse",
     wild = any and wild or nil, signs = any and project.gen3EmSigns or nil, people = any and project.gen3EmTalk or nil,
-    fly = project.gen3EmHoennFly, scope = scope,
+    fly = project.gen3EmHoennFly, scope = scope, modMons = M.modMonsOn(project),
     nurseMap = prefix .. "OLDALE_TOWN_POKEMON_CENTER_1F" }) .. ")"
 end
 
