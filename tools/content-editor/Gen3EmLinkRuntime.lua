@@ -100,7 +100,15 @@ function M.install(mod,cfg)
   local CacheFs=require("src.import.CacheFs")
   local prefix=M.find(CacheFs.readAt)
   if not prefix then error(cfg.message,0) end
-  local function read(rel) return CacheFs.readAt(prefix..rel) end
+  -- (always the Emerald import itself, also where the game's own art is
+  -- otherwise read first)
+  local function read(rel)
+    local was=CacheFs._editorEmRaw
+    CacheFs._editorEmRaw=true
+    local ok,bytes=pcall(CacheFs.readAt,prefix..rel)
+    CacheFs._editorEmRaw=was
+    return ok and bytes or nil
+  end
   local function lua(rel)
     local bytes=read(rel)
     local chunk=bytes and load(bytes,"="..rel,"t",{})
@@ -543,6 +551,7 @@ function M.install(mod,cfg)
       local items=Marts.itemsFor
       Marts.itemsFor=function(...) return Runtime.call("editor.gen3.emlink.mart",items,...) end
     end
+    local EM_ONLY_GFX={[41]=true,[70]=true,[71]=true,[73]=true,[207]=true}
     mod.hooks:wrap("editor.gen3.emlink.gfx",function(proceed,obj,...)
       local em=type(obj)=="table" and tonumber(obj.emGfx)
       if em then return EMGFX+em end
@@ -550,7 +559,22 @@ function M.install(mod,cfg)
       local scoped=Space._editorEmScope
       if scoped and scoped.active and scoped.active() then
         local id=proceed(obj,...)
-        if type(id)=="number" and id>0 and id<EMGFX then return EMGFX+id end
+        if scoped.log and type(obj)=="table" then
+          scoped.seen=scoped.seen or {}
+          local key=tostring(Space.mapId)..":"..tostring(obj.localId)..":"..tostring(id)
+          if not scoped.seen[key] then
+            scoped.seen[key]=true
+            scoped.log(("person %s on %s: sprite %s (Emerald's number %s)"):format(tostring(obj.localId),tostring(Space.mapId),tostring(id),tostring(obj.graphics or obj.graphicsId)))
+          end
+        end
+        -- The game's own sprite where it has one under that number (so
+        -- people look as they do everywhere else in this game); Emerald's
+        -- only past the game's own count, and for the five numbers under
+        -- which the two games keep different people.
+        if type(id)=="number" and id>0 and id<EMGFX then
+          local count=M._gameSprites and M._gameSprites()
+          if not count or id>=count or EM_ONLY_GFX[id] then return EMGFX+id end
+        end
         return id
       end
       return proceed(obj,...)
@@ -564,7 +588,7 @@ function M.install(mod,cfg)
     -- so the import's sheet is decoded here and handed to the game ready-made.
     local missing={}
     local function fromImport(n)
-      if missing[n] then return nil end
+      if (missing[n] or 0)>=3 then return nil end
       local ok,spr=pcall(function()
         local Decode=require("src.core.game3.asset_decode")
         local meta=Decode.sprite(emCache,"data/generated/gba/ow",n)
@@ -578,18 +602,53 @@ function M.install(mod,cfg)
         return meta
       end)
       if ok and spr then OwSprites._loaded[n]=spr;return spr end
-      missing[n]=true
+      missing[n]=(missing[n] or 0)+1
+      local scoped=Space._editorEmScope
+      if scoped and scoped.log and missing[n]==3 then scoped.log("sprite "..tostring(n-EMGFX).." could not be read from the Emerald import: "..tostring(spr)) end
       return nil
     end
+    -- How many sprites the game itself has (its own import's count). Past
+    -- that, a number is Emerald's alone -- or one a mod gave to a sprite of
+    -- its own, which is not who Emerald's scripts mean.
+    local ownCount
+    local function gameSprites()
+      if ownCount==nil then
+        ownCount=false
+        pcall(function()
+          local GV2=require("src.core.GameVersion")
+          local bytes=CacheFs.readAt(GV2.cachePrefix(GV2.get()).."data/generated/gba/ow/manifest.lua")
+          local chunk=bytes and load(bytes,"=ow","t",{})
+          local t=chunk and chunk()
+          ownCount=type(t)=="table" and tonumber(t.count) or false
+        end)
+      end
+      return ownCount or nil
+    end
+    M._gameSprites=gameSprites
     mod.hooks:wrap("editor.gen3.emlink.sprite",function(proceed,gid,...)
       local n=tonumber(gid)
-      if not (n and n>=EMGFX) or OwSprites._loaded[n] or not OwSprites._manifest then return proceed(gid,...) end
-      local cache=OwSprites._cache
-      OwSprites._cache=emCache
-      local ok,spr=pcall(proceed,gid,...)
-      OwSprites._cache=cache
-      if ok and spr then return spr end
-      return fromImport(n)
+      -- the Battle Frontier's challenges: a sprite number the game does not
+      -- have itself (the player in the other games' clothes, say) is
+      -- Emerald's, even where a mod has added a sprite under that number
+      local scoped=Space._editorEmScope
+      if n and n<EMGFX and scoped and scoped.active and scoped.active() then
+        local count=gameSprites()
+        if count and n>=count and n<240 then
+          if scoped.log and not (scoped.seenRaw or {})[n] then
+            scoped.seenRaw=scoped.seenRaw or {}
+            scoped.seenRaw[n]=true
+            scoped.log("sprite "..n.." is past the game's own "..count..": Emerald's is drawn")
+          end
+          return OwSprites.get(EMGFX+n)
+        end
+      end
+      if not (n and n>=EMGFX) then return proceed(gid,...) end
+      -- An Emerald sprite: straight from the import, whatever state the
+      -- game's own sprite list is in. (It is emptied and loaded again when
+      -- the session's game changes, as at the Frontier's door; asking the
+      -- game first then drew nothing, and the map fell back to its
+      -- stand-in sprites -- a clipboard, an old man lying down.)
+      return OwSprites._loaded[n] or fromImport(n)
     end)
     -- people on a neighbouring map: ids past the game's own are hidden there
     -- as "variable" sprites; Emerald's aren't
@@ -658,6 +717,57 @@ function M.install(mod,cfg)
     end
   end
 
+  -- The island's name where the game shows it (arriving, the map): its own
+  -- "BATTLE TOWER" place name reads "BATTLE FRONTIER".
+  if rse and cfg.fly and next(cfg.fly) then
+    local Mapsec=engine("src.ui.game3.rse.mapsec")
+    if Mapsec and type(Mapsec.name)=="function" and not Mapsec._editorEmLink then
+      Mapsec._editorEmLink=true
+      local name=Mapsec.name
+      Mapsec.name=function(...)
+        local n=name(...)
+        if type(n)=="string" and n:find("BATTLE TOWER",1,true) then
+          local SpaceM=engine("src.core.game3.scripting.space")
+          local scoped=SpaceM and SpaceM._editorEmScope
+          if not (scoped and scoped.active and scoped.active()) then return (n:gsub("BATTLE TOWER","BATTLE FRONTIER")) end
+        end
+        return n
+      end
+    end
+  end
+  -- The ferry's menu (Emerald's Hoenn): the island is the Battle Frontier now,
+  -- so the game's own "BATTLE TOWER" choice reads "BATTLE FRONTIER".
+  if rse and cfg.fly and next(cfg.fly) then
+    local Multi=engine("src.core.game3.scripting.multichoice")
+    if Multi and type(Multi.resolve)=="function" then
+      if not Multi._editorEmLink then
+        Multi._editorEmLink=true
+        local resolve=Multi.resolve
+        Multi.resolve=function(...) return Runtime.call("editor.gen3.emlink.menu",resolve,...) end
+      end
+      mod.hooks:wrap("editor.gen3.emlink.menu",function(proceed,...)
+        local labels,opts=proceed(...)
+        local SpaceM=engine("src.core.game3.scripting.space")
+        local scoped=SpaceM and SpaceM._editorEmScope
+        if type(labels)~="table" or (scoped and scoped.active and scoped.active()) then return labels,opts end
+        local out,changed={},false
+        for i,label in ipairs(labels) do
+          out[i]=label
+          if type(label)=="string" and label:find("BATTLE TOWER",1,true) then
+            out[i]=label:gsub("BATTLE TOWER","BATTLE FRONTIER");changed=true
+          elseif type(label)=="table" and type(label.text)=="string" and label.text:find("BATTLE TOWER",1,true) then
+            local copy={}
+            for k,v in pairs(label) do copy[k]=v end
+            copy.text=label.text:gsub("BATTLE TOWER","BATTLE FRONTIER")
+            out[i]=copy;changed=true
+          end
+        end
+        if not changed then return labels,opts end
+        return out,opts
+      end)
+    end
+  end
+
   -- Places: the name a map shows when you walk in comes from its region map
   -- section. Emerald's are carried as 1000+id and named from the import.
   local okS,Sections=pcall(require,"src.import.gba.map_sections_extract")
@@ -721,8 +831,13 @@ function M.install(mod,cfg)
         msg="[emhoenn] "..tostring(msg)
         print(msg)
         lines=lines+1
-        if lines<=300 and love and love.filesystem and love.filesystem.append then
-          pcall(love.filesystem.append,"emhoenn-frontier.log",msg.."\n")
+        -- kept in the mod's own storage (a mod may not write files itself)
+        St.notes=St.notes or {}
+        if lines<=600 then
+          St.notes[#St.notes+1]=msg
+          if St.game and mod.storage and mod.storage.write then
+            pcall(mod.storage.write,mod.storage,St.game,"frontier-log",{lines=St.notes})
+          end
         end
       end
       St.log=log
@@ -758,6 +873,16 @@ function M.install(mod,cfg)
         local b={scripts=scripts,text=text,movements=movements,events=events,
           textTables=lua(base.."text_tables.lua"),fromCache=true,_editorEmScope=true}
         Space.installLabels(b,{read=function(_,rel) return read(rel) end},"data/generated/gba")
+        -- The game's own menus ask for the game's own text by name; a name
+        -- Emerald does not have is answered from the game's own text.
+        if getmetatable(text)==nil then
+          setmetatable(text,{__index=function(_,k)
+            local hb=St.host and St.host.bundle
+            local ht=type(hb)=="table" and hb~=b and hb.text
+            if type(ht)=="table" then return ht[k] end
+            return nil
+          end})
+        end
         setmetatable(events,{__index=function(t,k)
           local eid=St.maps[k]
           return eid and rawget(t,eid) or nil
@@ -944,6 +1069,48 @@ function M.install(mod,cfg)
           St.on,St.host,St.session=false,nil,nil
         else
           log((want and "Emerald on " or "the game's own on ")..tostring(mapId))
+          -- screens that load their art once, from whichever game was on
+          -- then (the battle screen's backgrounds and boxes): load again
+          local BattleChrome=engine("src.ui.game3.battle_chrome")
+          if BattleChrome and type(BattleChrome.install)=="function" then
+            local okB,whyB=pcall(BattleChrome.install,nil)
+            if not okB then log("battle screen art: "..tostring(whyB)) end
+          end
+          -- Every menu keeps the art it last loaded. Left alone, the bag,
+          -- party, summary, shop and message boxes would draw one game's
+          -- pictures laid out by the other game's rules, on the way in and
+          -- on the way out. Only screens already loaded are touched.
+          local Dataset=engine("src.core.game3.dataset")
+          local function art(what,name,fn)
+            -- (a mod has no package table to look in: ask for the module)
+            local m=engine(name)
+            if type(m)~="table" then return end
+            local okA,whyA=pcall(fn,m)
+            if not okA then log(what..": "..tostring(whyA)) end
+          end
+          local function reinstall(m) if type(m.install)=="function" then m.install(Dataset and Dataset.cache and Dataset.cache() or nil) end end
+          art("party screen art","src.ui.game3.party_chrome",reinstall)
+          art("bag art","src.ui.game3.bag_chrome",reinstall)
+          art("summary art","src.ui.game3.summary_chrome",reinstall)
+          art("shop art","src.ui.game3.shop_chrome",reinstall)
+          art("battle intro art","src.ui.game3.battle_transition_chrome",reinstall)
+          art("pokemon pictures","src.core.game3.pokemon",reinstall)
+          art("pokedex art","src.ui.game3.pokedex_chrome",function(m) m._installed=nil end)
+          -- (message boxes and fonts follow the session's game by themselves)
+          art("scene art","src.ui.game3.rse.scene_kit",function(m) if m.resetCaches then m.resetCaches() end end)
+          art("scene art","src.ui.game3.rse.gc_kit",function(m) if m.resetCaches then m.resetCaches() end end)
+          art("berry pouch art","src.ui.game3.berry_pouch_chrome",function(m) m._cache=nil end)
+          art("tm case art","src.ui.game3.tm_case_chrome",function(m) m._cache=nil end)
+          -- Trainers: the list (which picture and class name a Frontier
+          -- trainer's class has) and the pictures are kept once loaded, by
+          -- number, and the two games number them differently.
+          art("trainer list","src.core.game3.scripting.trainers",function(m) m._pack=nil end)
+          art("trainer pictures","src.core.game3.trainer_pic",function(m) if m.install then m.install(nil) end end)
+          if want and St.pureWrap then
+            local okW,whyW=pcall(St.pureWrap)
+            if not okW then log("Emerald's own screens: "..tostring(whyW)) end
+          end
+
         end
       end
       local function hook(tbl,name,key,fn)
@@ -957,6 +1124,7 @@ function M.install(mod,cfg)
         mod.hooks:wrap(key,fn)
       end
       hook(Space,"activate","editor.gen3.emscope.activate",function(proceed,mod2,mapId,...)
+        St.game=St.game or (select(1,...))
         switch(mod2,mapId)
         return proceed(mod2,mapId,...)
       end)
@@ -998,6 +1166,578 @@ function M.install(mod,cfg)
           return cachePrefix(id,...)
         end
       end
+      -- (the screens' own art -- message boxes, the prompt arrow, fonts -- is
+      -- read through CacheFs with a prefix of its own, and is loaded again
+      -- for Emerald's look when the session reads as Emerald)
+      local CacheFs=require("src.import.CacheFs")
+      if not CacheFs._editorEmScope and type(CacheFs.read)=="function" and type(CacheFs.readAt)=="function" then
+        CacheFs._editorEmScope=true
+        local cread,cexists=CacheFs.read,CacheFs.exists
+        local function emerald(rel)
+          if type(rel)~="string" or not (St.active and St.active()) then return nil end
+          -- only the game's own prefix is swapped (not a read that names its folder itself)
+          local own=GV.cachePrefix(GV.get())
+          if CacheFs.prefix~=own then return nil end
+          return GV.cachePrefix(EM)..rel
+        end
+        CacheFs.read=function(rel,...)
+          local at=emerald(rel)
+          if at then return CacheFs.readAt(at) end
+          return cread(rel,...)
+        end
+        if type(cexists)=="function" and type(CacheFs.existsAt)=="function" then
+          CacheFs.exists=function(rel,...)
+            local at=emerald(rel)
+            if at then return CacheFs.existsAt(at) end
+            return cexists(rel,...)
+          end
+        end
+      end
+      -- Menus stay the game's own. While Emerald is on, the profile handed
+      -- out is Emerald's with the game's own menus, fonts, frames and bag in
+      -- it; Emerald's are kept only where the game has none (Frontier Pass,
+      -- Factory, Pyramid bag, Dome tree...) or where more is needed (the
+      -- start menu's Frontier entries, the battle screen's layout). The art
+      -- those menus read comes from the game's own import in the same way.
+      local OWN_ART={chrome=true,rs=true,rse=true,naming=true,items=true,pokemon=true,ow=true}
+      -- Emerald's moving Pokemon pictures: the game has none, and its own
+      -- still pictures are the ones to show
+      local NOT_HERE={["pokemon/front_anims.lua"]=true,["pokemon/back_anims.lua"]=true}
+      local NOT_HERE_DIR={front_anim=true,front_anim_shiny=true,front_still=true,front_still_shiny=true}
+      -- The battle screen's art list: the game's own, plus what only Emerald
+      -- has (the Frontier's backgrounds). Written out again as one list.
+      local function listed(v,ind)
+        local t=type(v)
+        if t=="number" or t=="boolean" then return tostring(v) end
+        if t=="string" then return string.format("%q",v) end
+        if t~="table" then return "nil" end
+        local out={}
+        for k,x in pairs(v) do
+          local key=type(k)=="number" and "["..tostring(k).."]" or "["..string.format("%q",tostring(k)).."]"
+          out[#out+1]=key.."="..listed(x)
+        end
+        return "{"..table.concat(out,",").."}"
+      end
+      local battleLists={}
+      local function battleManifest(hostSrc,emSrc,which)
+        local battleList=battleLists[which]
+        if battleList and battleList.h==hostSrc and battleList.e==emSrc then return battleList.out end
+        local function tbl(src)
+          local f=src and load(src,"=battle","t",{})
+          if not f then return nil end
+          local okT,t=pcall(f)
+          return okT and type(t)=="table" and t or nil
+        end
+        local H,E=tbl(hostSrc),tbl(emSrc)
+        local out=hostSrc
+        if H and E then
+          for k,v in pairs(E) do
+            if H[k]==nil then H[k]=v
+            elseif type(v)=="table" and type(H[k])=="table" then
+              for kk,vv in pairs(v) do if H[k][kk]==nil then H[k][kk]=vv end end
+            end
+          end
+          out="return "..listed(H)
+        end
+        battleLists[which]={h=hostSrc,e=emSrc,out=out}
+        return out
+      end
+      if not CacheFs._editorEmOwnArt and type(CacheFs.readAt)=="function" and type(CacheFs.existsAt)=="function" then
+        CacheFs._editorEmOwnArt=true
+        local readAt,existsAt=CacheFs.readAt,CacheFs.existsAt
+        local ROOT="data/generated/gba/"
+        local function own(path)
+          if type(path)~="string" or St.pure or CacheFs._editorEmRaw or not (St.active and St.active()) then return nil end
+          local em=GV.cachePrefix(EM)..ROOT
+          if path:sub(1,#em)~=em then return nil end
+          local rest=path:sub(#em+1)
+          local dir=rest:match("^([^/]+)/")
+          if not OWN_ART[dir] then return nil end
+          if NOT_HERE[rest] or (dir=="pokemon" and NOT_HERE_DIR[rest:match("^pokemon/([^/]+)/") or ""]) then return false end
+          -- the battle intro (the screen wipe before a battle) is numbered
+          -- and drawn Emerald's way by Emerald's battles: all Emerald's
+          if rest:sub(1,26)=="pokemon/battle_transition/" then return nil end
+          local at=GV.cachePrefix(GV.get())..ROOT..rest
+          if at~=path and existsAt(at) then return at,rest end
+          return nil
+        end
+        CacheFs.readAt=function(path,...)
+          local at,rest=own(path)
+          if at==false then return nil end
+          -- (the battle screen's and the battle intro's art lists)
+          if at and rest=="pokemon/battle/manifest.lua" then
+            local h,e=readAt(at,...),readAt(path,...)
+            if type(h)=="string" and type(e)=="string" then
+              local okB,out=pcall(battleManifest,h,e,rest)
+              if okB and type(out)=="string" then return out end
+              log("battle art list: "..tostring(out))
+            end
+            return h
+          end
+          return readAt(at or path,...)
+        end
+        CacheFs.existsAt=function(path,...)
+          local at=own(path)
+          if at==false then return false end
+          return existsAt(at or path,...)
+        end
+        -- The player's own pictures stay this game's: Emerald keeps a copy
+        -- of the Ruby / Sapphire player (front 91 / 92, back 4 / 5) beside
+        -- its own (front 71 / 72, back 0 / 1).
+        local Pic=engine("src.core.game3.trainer_pic")
+        if Pic and not Pic._editorEmScope then
+          Pic._editorEmScope=true
+          local FRONT,BACK={[71]=91,[72]=92},{[0]=4,[1]=5}
+          local function on() return St.active and St.active() end
+          for _,name in ipairs({"back","backAnims","backIdleFrame"}) do
+            local fn=Pic[name]
+            if type(fn)=="function" then
+              Pic[name]=function(gender,...)
+                if on() then gender=BACK[tonumber(gender) or -1] or gender end
+                return fn(gender,...)
+              end
+            end
+          end
+          local front=Pic.front
+          if type(front)=="function" then
+            Pic.front=function(id,...)
+              if on() and type(id)~="string" then id=FRONT[tonumber(id) or -1] or id end
+              return front(id,...)
+            end
+          end
+        end
+      end
+      local Profile=engine("src.core.game3.profile")
+      if Profile and type(Profile.of)=="function" and not Profile._editorEmScope then
+        Profile._editorEmScope=true
+        local of=Profile.of
+        local BATTLE={startMenu=true}
+        local mixed
+        local function mix(em)
+          local okH,host=pcall(of,GV.get())
+          if not okH or type(host)~="table" or host==em or type(host.ui)~="table" or type(em.ui)~="table" then return em end
+          local ui={}
+          for k,v in pairs(em.ui) do ui[k]=v end
+          ui.skins,ui.party,ui.trainerCard,ui.saveMenu=nil,nil,nil,nil
+          for k,v in pairs(host.ui) do if not BATTLE[k] then ui[k]=v end end
+          local screens={}
+          for k,v in pairs(type(em.ui.screens)=="table" and em.ui.screens or {}) do screens[k]=v end
+          for k,v in pairs(type(host.ui.screens)=="table" and host.ui.screens or {}) do screens[k]=v end
+          ui.screens=screens
+          local row=setmetatable({ui=ui,font=host.font,bag=host.bag,optionsBlock=host.optionsBlock},{__index=em})
+          -- the same, as one of Emerald's own screens sees it: which menu
+          -- opens stays the game's own, the letters and frames are Emerald's
+          local uiE={}
+          for k,v in pairs(ui) do uiE[k]=v end
+          uiE.fonts,uiE.frames=em.ui.fonts,em.ui.frames
+          local rowE=setmetatable({ui=uiE,font=em.font,bag=host.bag,optionsBlock=host.optionsBlock},{__index=em})
+          return row,rowE
+        end
+        -- Emerald's own screens (the ones the game has none of) keep
+        -- Emerald's fonts, frames and art: while one of them is running,
+        -- everything is Emerald's. The fonts and frames each view has loaded
+        -- are set aside and brought back, so nothing is loaded twice.
+        local banks={}
+        local function bank(name,mode)
+          local m=engine(name)
+          if type(m)~="table" then return end
+          local b=banks[name]
+          if not b then b={cur="own",saved={}};banks[name]=b end
+          if b.cur==mode then return end
+          local now={}
+          for k,v in pairs(m) do
+            if type(k)=="string" and k:sub(1,1)=="_" and type(v)~="function" then now[k]=v end
+          end
+          -- (the font's colours are kept in tables of its own)
+          local extra
+          if type(m.STDPAL)=="table" and type(m.COLOR)=="table" then
+            extra={pal={},col={},ids={}}
+            for i,c in pairs(m.STDPAL) do if type(c)=="table" then extra.pal[i]={c[1],c[2],c[3],c[4]} end end
+            for name,c in pairs(m.COLOR) do if type(c)=="table" then extra.col[name]={c.fg,c.shadow,c.bg} end end
+            for k,v in pairs(type(m.COLOR_IDS)=="table" and m.COLOR_IDS or {}) do extra.ids[k]=v end
+          end
+          b.saved[b.cur]={fields=now,extra=extra}
+          local back=b.saved[mode]
+          if back then
+            for k in pairs(now) do m[k]=nil end
+            for k,v in pairs(back.fields) do m[k]=v end
+            local e=back.extra
+            if e then
+              for i,c in pairs(e.pal) do
+                local to=m.STDPAL[i]
+                if type(to)=="table" then to[1],to[2],to[3],to[4]=c[1],c[2],c[3],c[4] end
+              end
+              for name,c in pairs(e.col) do
+                local to=m.COLOR[name]
+                if type(to)=="table" then to.fg,to.shadow,to.bg=c[1],c[2],c[3] end
+              end
+              if type(m.COLOR_IDS)=="table" then
+                for k in pairs(m.COLOR_IDS) do m.COLOR_IDS[k]=nil end
+                for k,v in pairs(e.ids) do m.COLOR_IDS[k]=v end
+              end
+            end
+          else
+            if type(m.invalidate)=="function" then pcall(m.invalidate) end
+            m._syncVersion,m._spec,m._specKey,m._frames,m._rev,m._widths=nil,nil,nil,nil,nil,nil
+          end
+          b.cur=mode
+        end
+        -- Emerald's own screens also read their art by its bare path, which
+        -- the game answers from the running game's import: Emerald's import
+        -- is put in front for as long as one of them runs, and taken off
+        -- again for everything else.
+        local function mount(on)
+          if (St.mounted or false)==on then return end
+          St.mounted=on
+          if type(CacheFs.mountVersion)~="function" or type(CacheFs.unmountVersion)~="function" then return end
+          local okM,whyM=pcall(on and CacheFs.mountVersion or CacheFs.unmountVersion,EM)
+          if not okM and not St.mountLogged then
+            St.mountLogged=true
+            log("Emerald's import could not be "..(on and "put in front: " or "taken off: ")..tostring(whyM))
+          end
+        end
+        local function view(mode)
+          mount(mode=="pure")
+          bank("src.ui.game3.frlg_font",mode)
+          bank("src.ui.game3.chrome",mode)
+        end
+        -- A list the scene kit looked for while Emerald's import was not in
+        -- front is remembered as missing: answer those from the import.
+        local Kit=engine("src.ui.game3.rse.scene_kit")
+        if Kit and type(Kit.loadLua)=="function" and not Kit._editorEmScope then
+          Kit._editorEmScope=true
+          local loadLua,kept=Kit.loadLua,{}
+          Kit.loadLua=function(path,...)
+            local t=loadLua(path,...)
+            if t==nil and type(path)=="string" and St.active and St.active() then
+              if kept[path]==nil then kept[path]=lua(path) or false end
+              return kept[path] or nil
+            end
+            return t
+          end
+        end
+        local function done(was,ok,...)
+          St.pure=was
+          pcall(view,was and "pure" or "own")
+          if not ok then error((...),0) end
+          return ...
+        end
+        -- run fn as one of Emerald's own screens (want=true) or as one of
+        -- the game's own menus (want=false), whoever called it
+        local function as(want,fn)
+          return function(...)
+            local was=St.pure and true or false
+            if was==want or not (St.active and St.active()) then return fn(...) end
+            St.pure=want
+            pcall(view,want and "pure" or "own")
+            return done(was,pcall(fn,...))
+          end
+        end
+        local function pure(fn) return as(true,fn) end
+        local function wrapAll(m,want,deep)
+          local fns={}
+          for k,v in pairs(m) do
+            if type(v)=="function" then fns[k]=v
+            elseif deep and type(v)=="table" and type(k)=="string" and k:sub(1,1)~="_" and getmetatable(v)==nil then
+              local any=false
+              for _,x in pairs(v) do if type(x)=="function" then any=true break end end
+              if any then wrapAll(v,want,false) end
+            end
+          end
+          for k,v in pairs(fns) do m[k]=as(want,v) end
+        end
+        local wrapped={}
+        St.pureWrapOne=function(m,k) m[k]=pure(m[k]) end
+        St.asOwn=function(fn) return as(false,fn) end
+        St.pureWrap=function()
+          local okH,host=pcall(of,GV.get())
+          local okE,em=pcall(of,EM)
+          if not (okH and okE and type(em)=="table" and type(em.ui)=="table") then return end
+          local hostScreens=type(host)=="table" and type(host.ui)=="table" and host.ui.screens or {}
+          local names={"src.ui.game3.rse.frontier_records"}
+          for k,path in pairs(em.ui.screens or {}) do
+            if hostScreens[k]==nil and type(path)=="string" then names[#names+1]=path end
+          end
+          for _,name in ipairs(names) do
+            if not wrapped[name] then
+              wrapped[name]=true
+              local m=engine(name)
+              if type(m)=="table" then wrapAll(m,true,true)
+              else log("Emerald's own screen "..name.." did not load") end
+            end
+          end
+          -- the game's own menus stay the game's own when one of Emerald's
+          -- screens opens them (the Factory's SUMMARY)
+          local own={}
+          local Screens=engine("src.ui.game3.screens")
+          for _,path in pairs(Screens and type(Screens.DEFAULT)=="table" and Screens.DEFAULT or {}) do own[#own+1]=path end
+          for _,path in pairs(hostScreens) do own[#own+1]=path end
+          for _,path in pairs(type(host)=="table" and type(host.ui)=="table" and type(host.ui.skins)=="table" and host.ui.skins or {}) do own[#own+1]=path end
+          for _,name in ipairs(own) do
+            if type(name)=="string" and not wrapped[name] then
+              wrapped[name]=true
+              local m=engine(name)
+              if type(m)=="table" then wrapAll(m,false,false) end
+            end
+          end
+        end
+        Profile.of=function(id,...)
+          local row=of(id,...)
+          if id==EM and type(row)=="table" and St.active and St.active() then
+            if not mixed or mixed.base~=row then
+              local okM,m,mE=pcall(mix,row)
+              mixed={base=row,row=okM and m or row,rowE=okM and mE or row}
+              if not okM then log("menus: "..tostring(m)) end
+            end
+            return St.pure and mixed.rowE or mixed.row
+          end
+          return row
+        end
+      end
+      -- Pokemon a mod has added, in the Frontier. Emerald's facilities do not
+      -- pick a species: they pick one of 882 ready-made sets (moves, item,
+      -- nature, effort), and each trainer and each Factory round draws from
+      -- the sets of a certain strength. So each added Pokemon gets one set
+      -- made for it, and is offered wherever Pokemon of about its base stats
+      -- are:
+      --   * a trainer whose list has such Pokemon gets it in the list;
+      --   * a Factory round whose range has such Pokemon may hand it out,
+      --     as often as if it were one more set in that range.
+      -- The sets are numbered below zero (-1, -2...) so Emerald's own
+      -- numbers, which saves and rules refer to, do not move; a set as
+      -- strong as Emerald's top tier (legendaries) is numbered past the end
+      -- instead, which is what keeps that tier out of Level 50.
+      local FD=engine("src.core.game3.rse.frontier.trainers")
+      local Factory=engine("src.core.game3.rse.frontier.factory")
+      local Mon=engine("src.core.game3.pokemon")
+      if cfg.scope.mods~=false and FD and Mon and type(FD.pack)=="function" and not FD._editorEmMods then
+        FD._editorEmMods=true
+        local STATS={"hp","atk","def","spe","spa","spd"}
+        local function total(sp)
+          local okS,st=pcall(Mon.stats,sp)
+          if not okS or type(st)~="table" then return nil end
+          local n=0
+          for _,k in ipairs(STATS) do n=n+(tonumber(st[k]) or 0) end
+          return n>0 and n or nil,st
+        end
+        -- one set for an added Pokemon
+        local function setFor(sp,nth,items)
+          local bst,st=total(sp)
+          if not bst then return nil end
+          local okT,types=pcall(Mon.types,sp)
+          types=okT and type(types)=="table" and types or {}
+          local okL,learn=pcall(Mon.learnset,sp)
+          if not okL or type(learn)~="table" then return nil end
+          local physical=(tonumber(st.atk) or 0)>=(tonumber(st.spa) or 0)
+          local seen,hits,other={},{},{}
+          for _,row in ipairs(learn) do
+            local id=type(row)=="table" and tonumber(row[2] or row.move) or tonumber(row)
+            if id and id>0 and not seen[id] then
+              seen[id]=true
+              local okB,mv=pcall(Mon.battleMove,id)
+              if okB and type(mv)=="table" then
+                local power=tonumber(mv.power) or 0
+                if power>1 then
+                  local score=power*((tonumber(mv.accuracy) or 100)>0 and (tonumber(mv.accuracy) or 100) or 100)/100
+                  if mv.type==types[1] or mv.type==types[2] then score=score*1.5 end
+                  -- (types 0-8 strike with Attack, the rest with Sp. Atk)
+                  if ((tonumber(mv.type) or 0)<9)==physical then score=score*1.2 end
+                  hits[#hits+1]={id=id,score=score,type=mv.type}
+                else
+                  other[#other+1]=id
+                end
+              end
+            end
+          end
+          table.sort(hits,function(a,b) if a.score~=b.score then return a.score>b.score end return a.id<b.id end)
+          local moves,byType={},{}
+          -- the three best hits of different types, then the last move
+          -- learned that does no damage, then whatever hits are left
+          for _,h in ipairs(hits) do
+            if #moves<3 and not byType[h.type] then byType[h.type]=true;h.used=true;moves[#moves+1]=h.id end
+          end
+          if #other>0 then moves[#moves+1]=other[#other] end
+          for _,h in ipairs(hits) do if #moves<4 and not h.used then moves[#moves+1]=h.id end end
+          for i=#other-1,1,-1 do if #moves<4 then moves[#moves+1]=other[i] end end
+          if #moves==0 then return nil end
+          for i=#moves+1,4 do moves[i]=0 end
+          -- effort in its better attacking stat and in HP or Speed
+          local spread=(physical and 2 or 16)+(((tonumber(st.spe) or 0)>=(tonumber(st.hp) or 0)) and 8 or 1)
+          -- natures: Adamant 3 / Modest 15 (the other attacking stat is let go)
+          local count=#items
+          return {species=sp,moves=moves,nature=physical and 3 or 15,evSpread=spread,
+            itemTableId=count>1 and (1+(nth*7)%(count-1)) or 0,_editorEmMod=true},bst
+        end
+        local fpack=FD.pack
+        local added,builtFor
+        local function build()
+          local okP,pack=pcall(fpack,"mons")
+          if not (okP and type(pack)=="table" and type(pack.mons)=="table") then return nil end
+          -- (once for each time the game loads the lists)
+          if builtFor==pack.mons then return added or nil end
+          builtFor,added=pack.mons,false
+          local okH,held=pcall(fpack,"held_items")
+          local mons=pack.mons
+          local own=tonumber(pack.count) or 882
+          -- a set number a save remembers but this build no longer has (a
+          -- Pokemon taken out of the mod) reads as Emerald's first set
+          if getmetatable(mons)==nil then
+            setmetatable(mons,{__index=function(t,k)
+              if type(k)=="number" and (k<0 or k>=own) then return rawget(t,0) end
+              return nil
+            end})
+          end
+          local hostRow=Profile and select(2,pcall(Profile.of,GV.get()))
+          local last=type(hostRow)=="table" and type(hostRow.species)=="table" and tonumber(hostRow.species.num) or 412
+          if not Mon._stats and Mon.install then pcall(Mon.install,Mon._cache) end
+          local ids={}
+          for sp in pairs(type(Mon._stats)=="table" and Mon._stats or {}) do
+            if type(sp)=="number" and sp>last then ids[#ids+1]=sp end
+          end
+          table.sort(ids)
+          if #ids==0 then return nil end
+          -- how strong each of Emerald's sets is
+          local strength,top={},nil
+          for id=0,own-1 do
+            local row=mons[id]
+            strength[id]=row and total(row.species) or nil
+            if id>(FD.FRONTIER_MONS_HIGH_TIER or 849) and strength[id] and (not top or strength[id]<top) then top=strength[id] end
+          end
+          local list,low,high={},0,own-1
+          for n,sp in ipairs(ids) do
+            local okS,row,bst=pcall(setFor,sp,n,okH and type(held)=="table" and type(held.items)=="table" and held.items or {})
+            if okS and row then
+              local id
+              if top and bst>=top then high=high+1;id=high else low=low-1;id=low end
+              -- Emerald's sets of about the same strength
+              local near,margin={},15
+              while margin<=120 and not next(near) do
+                for oid=0,own-1 do
+                  if strength[oid] and math.abs(strength[oid]-bst)<=margin then near[oid]=true end
+                end
+                margin=margin*2
+              end
+              mons[id]=row
+              list[#list+1]={id=id,species=sp,bst=bst,near=near}
+            elseif not okS then
+              log("added Pokemon "..tostring(sp)..": "..tostring(row))
+            end
+          end
+          if #list==0 then return nil end
+          local okT,tpack=pcall(fpack,"trainers")
+          local given=0
+          if okT and type(tpack)=="table" and type(tpack.trainers)=="table" then
+            for _,tr in pairs(tpack.trainers) do
+              local set=type(tr)=="table" and tr.monSet
+              if type(set)=="table" then
+                local has={}
+                for _,mid in ipairs(set) do has[mid]=true end
+                local mine={}
+                for _,m in ipairs(list) do
+                  if not has[m.id] then
+                    for oid in pairs(m.near) do
+                      if has[oid] then mine[#mine+1]=m.id;has[m.id]=true;given=given+1 break end
+                    end
+                  end
+                end
+                -- A trainer picks from the list at random, so one more
+                -- entry among sixty would hardly ever come up: the added
+                -- ones are entered often enough to be about one pick in six.
+                if #mine>0 then
+                  local times=math.max(1,math.floor(#set/(5*#mine)+0.5))
+                  for _=1,times do
+                    for _,mid in ipairs(mine) do set[#set+1]=mid end
+                  end
+                end
+              end
+            end
+          end
+          added=list
+          list.strength=strength
+          St.addedMons=list
+          log(#list.." added Pokemon have a Battle Frontier set ("..given.." places in trainers' lists)")
+          return list
+        end
+        FD.pack=function(name,...)
+          if (name=="mons" or name=="trainers") and St.active and St.active() then
+            local okB,why=pcall(build)
+            if not okB then log("added Pokemon: "..tostring(why)) end
+          end
+          return fpack(name,...)
+        end
+        if Factory and type(Factory.monId)=="function" and type(Factory.manifest)=="function" then
+          local monId=Factory.monId
+          Factory.monId=function(lvlMode,challengeNum,useBetterRange,...)
+            local id=monId(lvlMode,challengeNum,useBetterRange,...)
+            if not (St.active and St.active()) then return id end
+            local okA,list=pcall(build)
+            if not okA or type(list)~="table" then return id end
+            local okR,ranges=pcall(function() return Factory.manifest().rentalRanges end)
+            if not okR or type(ranges)~="table" then return id end
+            local adder=(lvlMode==(FD.LVL and FD.LVL.L50 or 0)) and 0 or 8
+            local row=challengeNum<7 and ranges[adder+challengeNum+(useBetterRange and 1 or 0)+1] or ranges[adder+7+1]
+            if type(row)~="table" then return id end
+            -- which rounds each added Pokemon belongs to: those whose range
+            -- has Pokemon of its strength; one that fits no round of a level
+            -- mode (weaker than anything the Factory rents out, say) goes to
+            -- the round nearest to it, so every added Pokemon can be rented
+            if list.rows==nil or list.rowsFor~=ranges then
+              list.rows,list.rowsFor={},ranges
+              local avg={}
+              for r,rg in ipairs(ranges) do
+                local sum,n=0,0
+                for oid=rg[1],rg[2] do
+                  local v=list.strength and list.strength[oid]
+                  if v then sum,n=sum+v,n+1 end
+                end
+                avg[r]=n>0 and sum/n or nil
+              end
+              for _,m in ipairs(list) do
+                for group=0,8,8 do
+                  local any=false
+                  for r=group+1,group+8 do
+                    local rg=ranges[r]
+                    if rg then
+                      for oid in pairs(m.near) do
+                        if oid>=rg[1] and oid<=rg[2] then
+                          list.rows[r]=list.rows[r] or {}
+                          table.insert(list.rows[r],m.id);any=true
+                          break
+                        end
+                      end
+                    end
+                  end
+                  if not any then
+                    local best,bestGap
+                    for r=group+1,group+8 do
+                      if avg[r] then
+                        local gap=math.abs(avg[r]-m.bst)
+                        if not bestGap or gap<bestGap then best,bestGap=r,gap end
+                      end
+                    end
+                    if best then
+                      list.rows[best]=list.rows[best] or {}
+                      table.insert(list.rows[best],m.id)
+                    end
+                  end
+                end
+              end
+            end
+            local index=challengeNum<7 and (adder+challengeNum+(useBetterRange and 1 or 0)+1) or (adder+7+1)
+            local fit=list.rows[index]
+            if not fit or #fit==0 then return id end
+            local Rng=engine("src.core.game3.rng")
+            if not (Rng and type(Rng.Random)=="function") then return id end
+            -- about one pick in six is an added Pokemon (more, if there
+            -- are so many that their fair share of the range is more)
+            local size=row[2]-row[1]+1
+            local weight=math.max(#fit,math.floor(size/5+0.5))
+            local roll=Rng.Random()%(size+weight)
+            if roll<size then return id end
+            return fit[(roll-size)%#fit+1]
+          end
+        end
+      end
       -- Emerald's map numbers while Emerald is on
       hook(MapCatalog,"mapIdFor","editor.gen3.emscope.mapid",function(proceed,group,num,...)
         if active() then
@@ -1034,6 +1774,47 @@ function M.install(mod,cfg)
         if not to then return nil end
         return {map=to,x=tonumber(row.x) or 0,y=tonumber(row.y) or 0,healerLocalId=tonumber(row.healerLocalId)}
       end)
+      -- ...and Emerald's menus (a script names a menu by number; the game
+      -- loaded its own lists once, at the start)
+      local Multi=engine("src.core.game3.scripting.multichoice")
+      local emLists
+      hook(Multi,"resolve","editor.gen3.emscope.menu",function(proceed,...)
+        if not active() then return proceed(...) end
+        if emLists==nil then
+          emLists=false
+          local t=lua(Multi.CACHE_REL or "data/generated/gba/scripts/multichoice.lua")
+          if type(t)=="table" then
+            local own=Multi.LISTS
+            Multi.LISTS={}
+            pcall(Multi.loadExtract,t)
+            emLists,Multi.LISTS=Multi.LISTS,own
+          else log("the Emerald import has no menus list") end
+        end
+        if not emLists then return proceed(...) end
+        local own=Multi.LISTS
+        Multi.LISTS=emLists
+        local res={pcall(proceed,...)}
+        Multi.LISTS=own
+        if not res[1] then error(res[2],0) end
+        return res[2],res[3]
+      end)
+      -- ...and Emerald's numbers for how a person moves (the engine reads a
+      -- map's people by the game it was started as; Emerald's "walk slowly
+      -- in place" numbers mean something else in Ruby / Sapphire)
+      hook(engine("src.core.game3.movement_types"),"canon","editor.gen3.emscope.movement",function(proceed,game,raw,...)
+        if active() and game==GV.get() then return proceed(EM,raw,...) end
+        return proceed(game,raw,...)
+      end)
+      -- the player's own sprite, noted when it changes (for the log)
+      local lastAvatar
+      hook(engine("src.core.game3.ow_sprites"),"playerGraphicsId","editor.gen3.emscope.avatar",function(proceed,...)
+        local id=proceed(...)
+        if active() and id~=lastAvatar then
+          lastAvatar=id
+          log("the player's sprite is "..tostring(id).." on "..tostring(Space.mapId))
+        end
+        return id
+      end)
       -- specials Emerald's scripts call that the engine does not have: noted once each
       local Natives=require("src.core.game3.scripting.natives")
       local told={}
@@ -1050,6 +1831,8 @@ function M.install(mod,cfg)
         local maps=ev and ev.game and ev.game.data and ev.game.data.maps
         local b=maps and bundle()
         if not b then return end
+        St.game=ev.game
+        local MoveTypes=engine("src.core.game3.movement_types")
         local n=0
         for id,eid in pairs(St.maps) do
           local def,e=maps[id],rawget(b.events,eid)
@@ -1058,6 +1841,13 @@ function M.install(mod,cfg)
             for i,row in ipairs(e.objects or {}) do
               local copy={}
               for k,v in pairs(row) do copy[k]=v end
+              -- How a person moves is worked out ahead of the map, by the
+              -- game's own numbers; Emerald's that differ (walk slowly in
+              -- place) are given by their engine-wide number instead.
+              if MoveTypes and tonumber(copy.movementType) then
+                local okM,canon=pcall(MoveTypes.canon,EM,tonumber(copy.movementType))
+                if okM and tonumber(canon) and canon>=(MoveTypes.RSE_BASE or 256) then copy.movementType=canon end
+              end
               objs[i]=copy
             end
             def.objects=objs
