@@ -2164,6 +2164,57 @@ function M.install(mod,cfg)
           end
         end
       end
+      -- A note played before its track has named an instrument. On the
+      -- console such a note makes no sound; here it plays the sound effects'
+      -- first instrument, a bicycle bell (heard at the start of Hydro Pump).
+      -- A sound effect whose notes cannot be read at all plays that same
+      -- bell alone. Both are kept quiet. This is the game's own sound code,
+      -- so it holds everywhere in the game while this mod is loaded.
+      do
+        local Seq=engine("src.core.game3.m4a_seq")
+        local Player=engine("src.core.game3.m4a_player")
+        local Audio=engine("src.core.game3.audio")
+        if Seq and type(Seq.newPlayer)=="function" and not Seq._editorNoVoice then
+          Seq._editorNoVoice=true
+          local newPlayer=Seq.newPlayer
+          Seq.newPlayer=function(song,opts,...)
+            if type(opts)=="table" and type(opts.voiceResolver)=="function" then
+              local resolve=opts.voiceResolver
+              local copy={}
+              for k,v in pairs(opts) do copy[k]=v end
+              copy.voiceResolver=function(voiceId,...)
+                if voiceId==-1 then return nil end
+                return resolve(voiceId,...)
+              end
+              opts=copy
+            end
+            local player=newPlayer(song,opts,...)
+            if type(player)=="table" and type(player.tracks)=="table" and player.voiceResolver then
+              for _,tr in pairs(player.tracks) do
+                if type(tr)=="table" and tr.voice==0 then tr.voice=-1 end
+              end
+            end
+            return player
+          end
+          if Player and type(Player.start)=="function" then
+            local start=Player.start
+            Player.start=function(pack,cache,slot,songId,opts,...)
+              local okS,err=start(pack,cache,slot,songId,opts,...)
+              if okS and type(slot)=="table" and slot.sampleOnly and not (type(opts)=="table" and opts.sampleOnly)
+                and type(slot.info)=="table" and slot.info.kind=="se" then
+                slot.voices={}
+                St.noNotes=St.noNotes or {}
+                if not St.noNotes[tostring(songId)] then
+                  St.noNotes[tostring(songId)]=true
+                  log("sound "..tostring(songId).." could not be read from the sound pack in use: not played")
+                end
+              end
+              return okS,err
+            end
+          end
+          if Audio and type(Audio._seRawClear)=="function" then pcall(Audio._seRawClear) end
+        end
+      end
       -- Emerald's map numbers while Emerald is on
       hook(MapCatalog,"mapIdFor","editor.gen3.emscope.mapid",function(proceed,group,num,...)
         if active() then
