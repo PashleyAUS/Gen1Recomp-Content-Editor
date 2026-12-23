@@ -847,8 +847,12 @@ function M.install(mod,cfg)
       end
       -- Emerald is on, for the session being played (not at the title screen,
       -- nor for a save loaded since)
-      local function active() return St.on and St.session~=nil and session()==St.session end
+      -- (St.asHost: one of the game's own screens that must see the game as
+      -- itself is running; for that long nothing here acts)
+      local function inside() return St.on and St.session~=nil and session()==St.session end
+      local function active() return inside() and not St.asHost end
       St.active=active
+      St.inside=inside
       local function saved(s)
         s.modData=type(s.modData)=="table" and s.modData or {}
         local d=s.modData[St.modId]
@@ -1416,20 +1420,57 @@ function M.install(mod,cfg)
             return t
           end
         end
+        -- Three ways a screen can see the game while Emerald is on:
+        --   own   the game's own menus on Emerald's rules (the usual)
+        --   pure  one of Emerald's own screens: all Emerald's
+        --   host  a screen of the game's own that only works on the game
+        --         itself (its Trainer Card checks which game it is): for
+        --         that long the session, its flags, its text are the
+        --         game's own, exactly as outside the Frontier
+        local held
+        local function setMode(mode)
+          local cur=St.mode or "own"
+          if cur==mode then return end
+          local sess=St.session
+          if cur=="host" and held and sess then
+            sess.version,sess.flags,sess.vars=held.version,held.flags,held.vars
+            Space.bundle=held.bundle
+            Space.getStore=held.getStore
+            held=nil
+          end
+          if mode=="host" and sess and St.host then
+            held={version=sess.version,flags=sess.flags,vars=sess.vars,bundle=Space.bundle,getStore=Space.getStore}
+            local host=St.host
+            sess.version,sess.flags,sess.vars=host.version,host.flags,host.vars
+            if host.bundle then Space.bundle=host.bundle end
+            local view2={flags=host.flags,vars=host.vars}
+            Space.getStore=function() return view2 end
+          end
+          St.mode=mode
+          St.pure=(mode=="pure")
+          St.asHost=(mode=="host")
+          pcall(view,mode)
+        end
+        local faults={}
         local function done(was,ok,...)
-          St.pure=was
-          pcall(view,was and "pure" or "own")
-          if not ok then error((...),0) end
+          pcall(setMode,was)
+          if not ok then
+            local why=tostring((...))
+            if not faults[why] then
+              faults[why]=true
+              log("a screen stopped: "..why)
+            end
+            error((...),0)
+          end
           return ...
         end
-        -- run fn as one of Emerald's own screens (want=true) or as one of
-        -- the game's own menus (want=false), whoever called it
         local function as(want,fn)
+          if want==true then want="pure" elseif want==false then want="own" end
           return function(...)
-            local was=St.pure and true or false
-            if was==want or not (St.active and St.active()) then return fn(...) end
-            St.pure=want
-            pcall(view,want and "pure" or "own")
+            local was=St.mode or "own"
+            if not inside() then return fn(...) end
+            -- (also when nothing changes: a screen that stops is noted)
+            if was~=want then pcall(setMode,want) end
             return done(was,pcall(fn,...))
           end
         end
@@ -1473,6 +1514,13 @@ function M.install(mod,cfg)
           for _,path in pairs(Screens and type(Screens.DEFAULT)=="table" and Screens.DEFAULT or {}) do own[#own+1]=path end
           for _,path in pairs(hostScreens) do own[#own+1]=path end
           for _,path in pairs(type(host)=="table" and type(host.ui)=="table" and type(host.ui.skins)=="table" and host.ui.skins or {}) do own[#own+1]=path end
+          -- its Trainer Card works only on the game itself
+          local card=hostScreens.trainer_card
+          if type(card)=="string" and not wrapped[card] then
+            wrapped[card]=true
+            local m=engine(card)
+            if type(m)=="table" then wrapAll(m,"host",false) end
+          end
           for _,name in ipairs(own) do
             if type(name)=="string" and not wrapped[name] then
               wrapped[name]=true
