@@ -1895,6 +1895,75 @@ function M.install(mod,cfg)
           end
         end
       end
+      -- The Frontier's battle backgrounds, whenever they are asked for. The
+      -- battle screen's art list is the game's own with Emerald's extra
+      -- entries added as it is read (above); but the screen keeps a list it
+      -- has already loaded, and on some set-ups it was loaded before the
+      -- door (a mod with art of its own reloads the game's art lists when
+      -- it starts). So a background the list does not have is looked up in
+      -- Emerald's list there and then, instead of stopping the game.
+      do
+        local BC=engine("src.ui.game3.battle_chrome")
+        if BC and type(BC.entry)=="function" and not BC._editorEmScope then
+          BC._editorEmScope=true
+          local entry=BC.entry
+          local emList
+          local function fill()
+            if emList==nil then emList=lua("data/generated/gba/pokemon/battle/manifest.lua") or false end
+            if not emList then return false end
+            if type(BC._manifest)~="table" then
+              if type(BC.install)=="function" then pcall(BC.install,nil) end
+              if type(BC._manifest)~="table" then BC._manifest={} end
+            end
+            local added=false
+            for k,v in pairs(emList) do
+              local mine=BC._manifest[k]
+              if mine==nil then BC._manifest[k]=v;added=true
+              elseif type(v)=="table" and type(mine)=="table" then
+                for kk,vv in pairs(v) do if mine[kk]==nil then mine[kk]=vv;added=true end end
+              end
+            end
+            return added
+          end
+          -- (the battle intro's art list the same way: all Emerald's inside;
+          -- one loaded before the door is loaded again when it is asked for)
+          local BT=engine("src.ui.game3.battle_transition_chrome")
+          if BT and type(BT.manifest)=="function" and type(BT.install)=="function" then
+            local manifest=BT.manifest
+            BT.manifest=function(...)
+              if St.active and St.active() then
+                local m=BT._manifest
+                if type(m)~="table" or (type(m.assets)=="table" and m.assets.frontier_squares_filled==nil) then
+                  -- (once for each list: Emerald's own always has the entry)
+                  local seen=BT._editorEmSeen
+                  if not seen then seen=setmetatable({},{__mode="k"});BT._editorEmSeen=seen end
+                  if not BT._editorEmBusy and not (m and seen[m]) then
+                    if m then seen[m]=true end
+                    BT._editorEmBusy=true
+                    pcall(BT.install,nil)
+                    BT._editorEmBusy=nil
+                    if type(BT._manifest)=="table" then seen[BT._manifest]=true end
+                    log("battle intro art loaded again for Emerald's battles")
+                  end
+                end
+              end
+              return manifest(...)
+            end
+          end
+          BC.entry=function(key,...)
+            if not (St.inside and St.inside()) then return entry(key,...) end
+            local m=BC._manifest
+            if not (type(m)=="table" and type(m.entries)=="table" and m.entries[key]) then
+              local okF,did=pcall(fill)
+              if okF and did then
+                if type(BC._entries)=="table" then BC._entries[key]=nil end
+                log("battle background "..tostring(key).." taken from Emerald's list")
+              end
+            end
+            return entry(key,...)
+          end
+        end
+      end
       -- Emerald's map numbers while Emerald is on
       hook(MapCatalog,"mapIdFor","editor.gen3.emscope.mapid",function(proceed,group,num,...)
         if active() then
